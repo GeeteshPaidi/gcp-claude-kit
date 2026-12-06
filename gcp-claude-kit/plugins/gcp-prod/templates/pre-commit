@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Git pre-commit hook: block files over 5 MB, likely secrets, absolute home paths and Python syntax errors.
+
+Install: copy to .githooks/pre-commit, chmod +x, then `git config core.hooksPath .githooks`.
+Skip once (on purpose only): git commit --no-verify
+"""
+
+import re
+import subprocess
+import sys
+
+MAX_BYTES = 5_000_000
+SECRET = re.compile(r"hf_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{24,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}"
+                    r"|-----BEGIN [A-Z ]*PRIVATE KEY")
+HOME_PATH = re.compile(r"(/home/|/Users/|[A-Za-z]:\\Users\\)[A-Za-z0-9_.-]+")
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], capture_output=True, text=True, errors="replace").stdout
+
+
+problems = []
+for path in git("diff", "--cached", "--name-only", "--diff-filter=AM").splitlines():
+    size = int(git("cat-file", "-s", f":{path}").strip() or 0)
+    if size > MAX_BYTES:
+        problems.append(f"{path}: {size / 1e6:.1f} MB (limit 5 MB)")
+        continue
+    text = git("show", f":{path}")
+    if SECRET.search(text):
+        problems.append(f"{path}: looks like it contains a secret")
+    if path.endswith((".py", ".sh", ".yaml", ".yml", ".toml", ".json", ".md")) and HOME_PATH.search(text):
+        problems.append(f"{path}: absolute home path ({HOME_PATH.search(text)[0]}); use a relative path or a setting")
+    if path.endswith(".py"):
+        try:
+            compile(text, path, "exec")
+        except (SyntaxError, ValueError) as error:
+            problems.append(f"{path}: syntax error ({error})")
+
+if problems:
+    print("pre-commit blocked:\n  " + "\n  ".join(problems), file=sys.stderr)
+    sys.exit(1)

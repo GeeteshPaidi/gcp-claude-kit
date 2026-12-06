@@ -1,0 +1,25 @@
+{
+  "name": "gcp-claude-kit",
+  "description": "Geetesh's Claude Code kit: core rules and guards for every project, plus research and prod add-ons",
+  "owner": {"name": "Geetesh Chandra Paidi"},
+  "plugins": [
+    {
+      "name": "gcp",
+      "description": "Core: config-driven guard and context hooks, search/web-lookup/code-cleaner/regression-guard/repo-janitor/tracker-cleanup agents, /review /log /status",
+      "source": "./plugins/gcp",
+      "category": "development"
+    },
+    {
+      "name": "gcp-research",
+      "description": "Research add-on: theory-reviewer, gpu-perf-auditor, lessons-curator, /preflight, /new-experiment, commit review gate",
+      "source": "./plugins/gcp-research",
+      "category": "development"
+    },
+    {
+      "name": "gcp-prod",
+      "description": "Production add-on: pr-merger, /commit, CI and pre-commit templates",
+      "source": "./plugins/gcp-prod",
+      "category": "development"
+    }
+  ]
+}

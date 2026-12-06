@@ -1,0 +1,63 @@
+{
+  "_where": "copy to /home/soumen_btp/geetesh/.claude/kit.json; every path is relative to geetesh/",
+  "python": {
+    "interpreter": "envs/bench_env/bin/python",
+    "ruff": "envs/bench_env/bin/ruff",
+    "formatter": "ruff",
+    "line_length": 120,
+    "comment_width": 120,
+    "comment_max_lines": 2
+  },
+  "tracker": {"path": "cvpr_2027/TRACKER.md", "format": "terse", "readme_state": "cvpr_2027/README.md"},
+  "rules_card": ".claude/rules-card.md",
+  "prompt_commands": ["cvpr_2027/scripts/check_gpu_hold.sh prompt"],
+  "state": [
+    {"label": "tmux btp_train", "cmd": "tmux list-windows -t btp_train -F '#W' 2>/dev/null | tr '\\n' ' ' || echo 'no session'"},
+    {"label": "GPU", "cmd": "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader"},
+    {"label": "disk", "cmd": "df -h /home/soumen_btp | awk 'NR==2 {print $4 \" free (\" $5 \" used)\"}'"},
+    {"label": "git", "cmd": "echo \"$(git status --short | wc -l) uncommitted paths, $(git rev-list --count @{u}..HEAD 2>/dev/null || echo '?') unpushed commits\""},
+    {"label": "GPU hold", "cmd": "cvpr_2027/scripts/check_gpu_hold.sh session"}
+  ],
+  "compact_reinject": [{"file": "cvpr_2027/CLAUDE.md"}],
+  "guard": {
+    "frozen": ["cvpr_2027/data", "cvpr_2027/splits"],
+    "protected": ["results", "results_seeds", "results_controls", "models", "data", "splits", "archive"],
+    "ask": [{"pattern": "gpu_hold", "reason": "this command touches the standing GPU hold"}]
+  },
+  "review": {
+    "workdir": "cvpr_2027",
+    "importer_dirs": ["cvpr_2027/bench", "cvpr_2027/scripts", "cvpr_2027/analysis", "cvpr_2027/tests", "cvpr_2027/review_runs"],
+    "test_cmd": "cd cvpr_2027 && ../envs/bench_env/bin/python -m pytest tests -q -x",
+    "sources_of_truth": ["cvpr_2027/CLAUDE.md", "cvpr_2027/notes/methods.md", "cvpr_2027/archive/docs/BTP_PROTOCOL_v3.md", "third_party/"],
+    "variance_unit": "± is across the 5 folds",
+    "never_touch": ["third_party", "envs", "reference"]
+  },
+  "gpu": {
+    "disk_path": "/home/soumen_btp",
+    "min_free_gb": 50,
+    "memory_table": "cvpr_2027/configs/models/train_memory.yaml",
+    "hold_file": "cvpr_2027/logs/gpu_hold_target_gib",
+    "hold_default": 45,
+    "reserve_gib": 5,
+    "precision": "strict FP32",
+    "session": "tmux window btp_train:=<name>; a job is done only when its sentinel appears twice",
+    "notes": "nnU-Net jobs use envs/nnunet_env; record the commit in cvpr_2027/notes/env.txt"
+  },
+  "gate": {
+    "max_mb": 5,
+    "forbid_patterns": [{"pattern": "/home/soumen_btp", "reason": "absolute server path; use a path relative to the repo"}]
+  },
+  "status": {
+    "disk_path": "/home/soumen_btp",
+    "jobs": [
+      "for w in $(tmux list-windows -t btp_train -F '#W' 2>/dev/null | grep -vx gpu_hold); do echo \"[$w] $(tmux capture-pane -p -t btp_train:=$w | grep -v '^$' | tail -3 | tr '\\n' ' ')\"; done",
+      "pgrep -af 'scripts/train.py|run_queue.py' | head -5"
+    ],
+    "done_rule": "a job is complete only if its sentinel appears twice; for a queue, read the latest epoch/sec= lines of each fold's train.log"
+  },
+  "statusline": [
+    "nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | awk '{printf \"GPU %.0f GiB free\", $1/1024}'",
+    "pgrep -u $(id -u) -f 'python -u scripts/gpu_hold\\.py' >/dev/null && echo 'hold on' || echo 'HOLD DOWN'",
+    "echo \"tmux $(tmux list-windows -t btp_train -F '#W' 2>/dev/null | grep -vx gpu_hold | wc -l) windows\""
+  ]
+}

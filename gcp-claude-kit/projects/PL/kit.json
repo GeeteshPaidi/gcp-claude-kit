@@ -1,0 +1,15 @@
+{
+  "_where": "copy to PL/.claude/kit.json; every path is relative to PL/",
+  "python": {
+    "interpreter": "nearest-venv",
+    "formatter": "black",
+    "line_length": 88,
+    "comment_width": 88,
+    "comment_max_lines": 1
+  },
+  "tracker": {"path": "TRACKER.md", "format": "timesheet", "hours": "3-8"},
+  "rules_card": ".claude/rules-card.md",
+  "compact_reinject": [{"file": "CLAUDE.md", "from": "## 4. ", "to": "## 6. "}],
+  "commit": {"style": "add-updt", "author": "Geetesh"},
+  "guard": {"defaults": true}
+}

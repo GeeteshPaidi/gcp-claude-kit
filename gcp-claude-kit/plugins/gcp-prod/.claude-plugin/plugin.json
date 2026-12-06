@@ -1,0 +1,6 @@
+{
+  "name": "gcp-prod",
+  "version": "1.0.0",
+  "description": "Production add-on for gcp: PR gatekeeping, commit convention, CI templates. Needs the gcp plugin.",
+  "author": {"name": "Geetesh Chandra Paidi"}
+}

@@ -1,0 +1,16 @@
+{
+  "_note": "Reference for ~/.claude/settings.json on each machine. Merge by hand; keep machine-specific keys (model, permissions) as they are. Hooks are NOT here: they come from the gcp plugin.",
+  "statusLine": {"type": "command", "command": "python3 ~/.claude/statusline.py", "refreshInterval": 30},
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "BASH_MAX_OUTPUT_LENGTH": "20000"
+  },
+  "permissions": {"deny": ["Agent(Explore)"]},
+  "attribution": {"commit": "", "pr": ""},
+  "theme": "dark-ansi",
+  "agentPushNotifEnabled": true,
+  "extraKnownMarketplaces": {
+    "gcp-claude-kit": {"source": {"source": "github", "repo": "<your-github-user>/gcp-claude-kit"}}
+  },
+  "enabledPlugins": {"gcp@gcp-claude-kit": true}
+}

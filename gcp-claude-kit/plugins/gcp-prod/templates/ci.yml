@@ -1,0 +1,16 @@
+# copy to .github/workflows/ci.yml - fast CPU-only checks on every PR and push to main
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # syntax errors and undefined names only, so style never blocks a merge
+      - run: uvx ruff check --select F,E9 .
+      # cpu-only tests, no GPU stack installed
+      - run: uv run --no-project --with pytest pytest -q tests

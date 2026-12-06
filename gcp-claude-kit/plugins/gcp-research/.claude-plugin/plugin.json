@@ -1,0 +1,6 @@
+{
+  "name": "gcp-research",
+  "version": "1.0.0",
+  "description": "Research add-on for gcp: correctness review, GPU launch checks, experiment loop. Needs the gcp plugin.",
+  "author": {"name": "Geetesh Chandra Paidi"}
+}
