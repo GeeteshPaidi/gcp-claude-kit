@@ -8,7 +8,7 @@
     "state": [{"label": "GPU", "cmd": "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader"}],
     "prompt_commands": ["scripts/check_something.sh"],
     "gpu": {"disk_path": "/path/to/disk", "min_free_gb": 50, "memory_table": "configs/train_memory.yaml", "reserve_gib": 5, "precision": "strict FP32", "session": "tmux session <name>"},
-    "status": {"jobs": ["pgrep -af train.py | head -5"], "done_rule": "a job is done only when its sentinel appears twice"},
+    "status": {"jobs": ["pgrep -af train.py | head -5"], "done_rule": "a job is done only when `NAME_EXIT_[0-9]+` (from `echo NAME_EXIT_$?`) is printed and its pid has exited"},
     "statusline": ["nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | awk '{printf \"GPU %.0f GiB free\", $1/1024}'"],
     "gate": {"max_mb": 5, "forbid_patterns": [{"pattern": "/home/<user>", "reason": "absolute path; use a relative one"}]}
   }

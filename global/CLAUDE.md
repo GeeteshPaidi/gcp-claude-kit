@@ -14,6 +14,7 @@ Copy to `~/.claude/CLAUDE.md`. Project CLAUDE.md files add to these; where they 
 - Never kill processes you did not start. Never discard work (`reset --hard`, `clean`, `stash drop`) or force-push without the user's OK.
 - Before any GPU or paid run: show a plan with risks, time and cost, and wait for OK (`/preflight` where installed).
 - Make anything that can be cancelled resumable; never clear partial outputs at start-up.
+- Job done check: end a long command with `echo NAME_EXIT_$?`; it is done only when the expanded `NAME_EXIT_[0-9]+` is printed and its pid has exited. The bare name is not proof: a wrapped, echoed command line can show it twice while the job still runs.
 - Secrets only in `.env`; never print it or write tokens into code, logs or commits.
 
 ## Code style (Python)
@@ -28,6 +29,7 @@ Copy to `~/.claude/CLAUDE.md`. Project CLAUDE.md files add to these; where they 
 
 ## Efficiency
 - Print less: scripts write full results to files and print a few summary lines; read line ranges, not whole logs or tables.
+- CPU jobs expected to take > 10 min: time a small slice before launch; cap BLAS threads (`OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`) and parallelise over independent units (folds, seeds) instead, since many small fits on all cores oversubscribe; print one progress line per unit so the ETA is readable.
 - Keep state in files (tracker, README checklist), not in chat, so a new session can resume.
 - Delegate lookups to the `search` and `web-lookup` agents (Haiku); ask subagents for conclusions, not dumps. Cheapest model that can do the job.
 - Clock times in IST.
