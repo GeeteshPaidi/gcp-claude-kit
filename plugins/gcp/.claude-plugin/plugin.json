@@ -1,6 +1,6 @@
 {
   "name": "gcp",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Core rules, guards and helpers used in every project. Reads per-project settings from <project>/.claude/kit.json.",
   "author": {"name": "Geetesh Chandra Paidi"}
 }
