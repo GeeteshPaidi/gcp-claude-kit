@@ -37,7 +37,7 @@ def state_lines(project: Path, config: dict) -> list[str]:
         lines.append(
             f"- git: branch {branch}, {len(dirty.splitlines())} uncommitted paths, {unpushed} unpushed commits"
         )
-    return lines if len(lines) > 1 else []
+    return ["\n".join(lines)] if len(lines) > 1 else []
 
 
 def open_items(path: Path) -> int | None:
@@ -65,7 +65,7 @@ def subproject_lines(project: Path) -> list[str]:
         lines.append(f"- {name}{'' if config.get('active', True) else ' (inactive)'}: {items}")
         for item in get(config, "state", []):
             lines.append(f"  - {item.get('label', item.get('cmd', '?'))}: {run(item.get('cmd', ''), project)}")
-    return ["PROJECTS"] + lines if lines else []
+    return ["\n".join(["PROJECTS"] + lines)] if lines else []
 
 
 def nearest_claude_md(start: Path, project: Path) -> Path | None:
