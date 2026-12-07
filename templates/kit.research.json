@@ -1,0 +1,15 @@
+{
+  "_about": "gcp-claude-kit settings for this workspace. Paths are relative to the workspace root (the folder holding .claude/). Keys starting with _ are notes and are ignored. A top-level folder with its own kit.json is a sub-project: its keys override these for work inside it, and its guard lists add to these. Every key: see the kit README.",
+  "python": {"interpreter": "python", "formatter": "ruff", "line_length": 120, "comment_max_lines": 2},
+  "tracker": {"path": "TRACKER.md", "format": "terse"},
+  "rules_card": ".claude/rules-card.md",
+  "guard": {"protected": ["results", "models", "data"]},
+  "_examples": {
+    "state": [{"label": "GPU", "cmd": "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader"}],
+    "prompt_commands": ["scripts/check_something.sh"],
+    "gpu": {"disk_path": "/path/to/disk", "min_free_gb": 50, "memory_table": "configs/train_memory.yaml", "reserve_gib": 5, "precision": "strict FP32", "session": "tmux session <name>"},
+    "status": {"jobs": ["pgrep -af train.py | head -5"], "done_rule": "a job is done only when its sentinel appears twice"},
+    "statusline": ["nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | awk '{printf \"GPU %.0f GiB free\", $1/1024}'"],
+    "gate": {"max_mb": 5, "forbid_patterns": [{"pattern": "/home/<user>", "reason": "absolute path; use a relative one"}]}
+  }
+}

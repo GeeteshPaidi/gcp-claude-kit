@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "gcp",
-      "description": "Core: config-driven guard and context hooks, search/web-lookup/code-cleaner/regression-guard/repo-janitor/tracker-cleanup agents, /review /log /status",
+      "description": "Core: config-driven guard and context hooks, search/web-lookup/code-cleaner/regression-guard/repo-janitor/tracker-cleanup agents, /review /log /status /handoff /retro /new-project; sub-project overlays",
       "source": "./plugins/gcp",
       "category": "development"
     },

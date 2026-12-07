@@ -6,7 +6,7 @@
   gate.py status <path>                     is HEAD approved? (exit 0 yes, 1 no)
 
 <path> is any folder inside the git checkout. An approval covers one commit with a clean tree; any later change
-needs a new one. Settings: ``gate`` block of <project>/.claude/kit.json (see the kit README).
+needs a new one. Settings: ``gate`` block of <root>/.claude/kit.json, overridden by the sub-project's kit.json.
 Deliberately not a hook: a gate that prompts stalls unattended runs.
 """
 
@@ -56,15 +56,33 @@ def git(folder: Path, *args: str, timeout: int = 60) -> tuple[int, str]:
     return result.returncode, result.stdout
 
 
-def config_for(top: Path) -> dict:
-    """The ``gate`` block of kit.json, searched from the checkout up to the filesystem root."""
-    for folder in [top, *top.parents]:
-        path = folder / ".claude" / "kit.json"
-        if path.is_file():
+def _gate_block(path: Path) -> dict:
+    """The ``gate`` block of one kit.json, or {} when it is missing or unreadable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("gate", {}) if path.is_file() else {}
+    except Exception:
+        return {}
+
+
+def config_for(top: Path, folder: Path) -> dict:
+    """The ``gate`` block of the root kit.json (searched from the checkout upwards), with the ``gate`` block of the
+    sub-project ``folder`` lies in (``<root>/<sub>/kit.json``) laid over it key by key.
+
+    Parameters:
+    -----------
+    top : Path
+        root of the git checkout
+    folder : Path
+        the folder whose code is about to run
+    """
+    for root in [top, *top.parents]:
+        if (root / ".claude" / "kit.json").is_file():
+            cfg = _gate_block(root / ".claude" / "kit.json")
             try:
-                return json.loads(path.read_text(encoding="utf-8")).get("gate", {})
-            except Exception:
-                return {}
+                sub = Path(os.path.abspath(folder)).relative_to(root).parts[:1]
+            except ValueError:
+                sub = ()
+            return {**cfg, **(_gate_block(root / sub[0] / "kit.json") if sub else {})}
     return {}
 
 
@@ -204,7 +222,7 @@ def main() -> int:
         print(f"not inside a git checkout: {folder}")
         return 2
     top = Path(top.strip())
-    cfg = config_for(top)
+    cfg = config_for(top, folder)
     if mode == "status":
         why = approval_problem(top, cfg)
         print(why or f"approved: {top.name} @ {head(top)[:8]}")

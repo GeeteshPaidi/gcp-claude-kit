@@ -7,7 +7,7 @@ allowed-tools: Bash, Read, Write, Edit, Agent, AskUserQuestion
 
 Experiment: $ARGUMENTS (ask for a short kebab-case name if missing)
 
-Settings from `.claude/kit.json` key `experiments`: `mode` (`worktree` = own git worktree + branch, for shared repos; `folder` = a folder in the current checkout), `worktrees_dir` (default `.worktrees`), `branch_prefix` (default `exp/`), `base` (default `origin/main`), `folder` (default `experiments/{name}`), `template` (default the kit's `templates/` next to this skill's plugin), `env_link` (a shared env to symlink as `.venv`; never create a new env), `lessons` (default `docs/LESSONS.md`).
+Settings from `.claude/kit.json` (overridden by `<folder>/kit.json` when working inside a sub-project folder) key `experiments`: `mode` (`worktree` = own git worktree + branch, for shared repos; `folder` = a folder in the current checkout), `worktrees_dir` (default `.worktrees`), `branch_prefix` (default `exp/`), `base` (default `origin/main`), `folder` (default `experiments/{name}`), `template` (default the kit's `templates/` next to this skill's plugin), `env_link` (a shared env to symlink as `.venv`; never create a new env), `lessons` (default `docs/LESSONS.md`).
 
 1. Already exists? `git worktree list` / `ls <folder>`. If yes, resume there instead.
 2. Create:

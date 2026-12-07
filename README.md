@@ -1,35 +1,52 @@
 # gcp-claude-kit
 
-One Claude Code setup for every project. Tools are written once and generic; each project describes itself in a small `.claude/kit.json`.
+One Claude Code setup for every project. Tools are written once and generic; each workspace describes itself in a small `.claude/kit.json`, and each sub-project (a paper, a service) in its own `<folder>/kit.json`.
 
 | Plugin | Turn on | Contents |
 |---|---|---|
-| `gcp` | everywhere (user scope) | Hooks: session STATE, rules card per prompt, rules re-injected after compaction, guards that ask before lasting effects, lint after each `.py` edit. Agents: `search`, `web-lookup`, `code-cleaner`, `regression-guard`, `repo-janitor`, `tracker-cleanup`. Skills: `/gcp:review`, `/gcp:log`, `/gcp:status`, `/gcp:handoff` (state note re-injected after compaction and /clear), `/gcp:retro` (proposes setup fixes for your OK) |
+| `gcp` | everywhere (user scope) | Hooks: session STATE, rules card per prompt, rules re-injected after compaction, guards that ask before lasting effects, lint after each `.py` edit. Agents: `search`, `web-lookup`, `code-cleaner`, `regression-guard`, `repo-janitor`, `tracker-cleanup`. Skills: `/gcp:review`, `/gcp:log`, `/gcp:status`, `/gcp:handoff` (state note re-injected after compaction and /clear), `/gcp:retro` (proposes setup fixes for your OK), `/gcp:new-project` (adds a sub-project) |
 | `gcp-research` | research repos | Agents: `theory-reviewer`, `gpu-perf-auditor`, `lessons-curator`. Skills: `/gcp-research:preflight`, `/gcp-research:new-experiment`. `scripts/gate.py` (commit review gate), experiment README/FINDINGS templates |
 | `gcp-prod` | product / team repos | Agent: `pr-merger`. Skill: `/gcp-prod:commit`. Templates: CI workflow, git pre-commit hook |
 
-`global/` holds what plugins cannot carry: `CLAUDE.md` (standing rules → `~/.claude/CLAUDE.md`), `statusline.py`, and `settings.reference.json`. `projects/` holds the ready configs for cvpr_2027, PL and sarvam; `install.py` puts them in place.
+`global/` holds what plugins cannot carry: `CLAUDE.md` (standing rules → `~/.claude/CLAUDE.md`), `statusline.py`, and `settings.reference.json`. `templates/` holds the starting `kit.json` per profile, a rules card, the workspace tracker and the four sub-project files. A workspace's real `kit.json` lives and is versioned in that workspace, never here.
 
 ## Install into a workspace
 
-Clone this repo to a permanent place on the machine, then run the installer once per workspace:
+Clone this repo to a permanent place on the machine, then run the installer once per workspace with its profile:
+
+| Profile | Plugins | Starting kit.json |
+|---|---|---|
+| `research` | `gcp` (user scope) + `gcp-research` (project scope) | `templates/kit.research.json` |
+| `prod` | `gcp` (user scope) + `gcp-prod` (project scope) | `templates/kit.prod.json` |
 
 ```bash
 git clone https://github.com/<you>/gcp-claude-kit.git
-python3 gcp-claude-kit/install.py <cvpr_2027|PL|sarvam> --project <workspace root>           # plan only
-python3 gcp-claude-kit/install.py <cvpr_2027|PL|sarvam> --project <workspace root> --apply   # do it
-python3 gcp-claude-kit/install.py --undo --project <workspace root>                         # put it back
+python3 gcp-claude-kit/install.py research --project <workspace root>            # plan only
+python3 gcp-claude-kit/install.py research --project <workspace root> --apply    # do it
+python3 gcp-claude-kit/install.py add-project <folder> --project <root> --apply  # add a sub-project
+python3 gcp-claude-kit/install.py --undo --project <workspace root>              # put the last run back
 ```
 
-The installer moves the old agents, skills and hooks to `.claude/_retired/<time>/` (nothing is deleted), copies in `kit.json` (with `kit_repo` set to this folder) and the rules card, installs `global/CLAUDE.md` (old one retired), removes old hook blocks from `settings.json` (backed up) and installs the plugins from this folder. The account's config folder is found automatically (CLAUDE_CONFIG_DIR, else the workspace's `.claude` if it holds the login, else `~/.claude`). Sarvam keeps its own guard and gets no global CLAUDE.md.
+Flags: `--statusline` installs the kit status line; `--no-global` skips the standing-rules CLAUDE.md (for a shared account whose sessions other people also run).
+
+The installer moves to `.claude/_retired/<time>/` (nothing is deleted): hand-made agents and skills whose names clash with the kit's, the `hooks` block of the project `settings.json` (backed up) and the `.claude/` scripts those hooks run. It writes `kit.json` from the profile template only if there is none (an existing one only gets `kit_repo` set), adds the rules card if missing, installs `global/CLAUDE.md` (old one retired) and the plugins from this folder. The account's config folder is found automatically (CLAUDE_CONFIG_DIR, else the workspace's `.claude` if it holds the login, else `~/.claude`).
+
+## Several projects in one workspace
+
+A top-level folder holding a `kit.json` is a sub-project, e.g. `geetesh/cvpr_2027/` and `geetesh/neurips_2027/` under one `geetesh/.claude/kit.json`:
+
+- Its keys override the root's for work inside that folder (dicts merge key by key; lists and values replace). Paths stay relative to the workspace root.
+- Guard lists (`frozen`, `protected`, `ask`, `layout`, branch lists) add up across the root and every sub-project, so a frozen folder stays frozen wherever a command starts. A sub-project's `guard` block contributes only these lists; `guard.enabled` and `guard.defaults` are set once, in the root config. The `gate` block overlays one level deep (a sub-project's `forbid_patterns` replaces the root's).
+- Session start lists each sub-project with its open tracker items and its own `state` commands. The prompt hook adds a sub-project's `rules_card` to the root's when the session works inside it. After compaction the root's rules and every active sub-project's `CLAUDE.md` are restated; `"active": false` leaves an archived one out.
+- `add-project <folder>` (or `/gcp:new-project`) creates `CLAUDE.md` (rules; Claude Code loads it when working in the folder), `PROJECT.md` (goal, claims, state), `TRACKER.md` and `kit.json`, never overwriting, and lists the folder in the workspace `TRACKER.md`.
 
 ## Updating
 
-Claude Code reads the plugins straight from this folder. Change something, `git commit` and `git push`; on every other machine `git pull`, then start a new session (or `/reload-plugins`). New project: write its `.claude/kit.json` and `claude plugin install gcp-research@gcp-claude-kit --scope project` (or `gcp-prod`). Hooks need Python 3.8+ and bash (Git Bash on Windows).
+Claude Code reads the plugins straight from this folder. Change something, `git commit` and `git push`; on every other machine `git pull`, then start a new session (or `/reload-plugins`). Hooks need Python 3.8+ and bash (Git Bash on Windows).
 
 ## kit.json
 
-Paths are relative to the project root (the folder holding `.claude/`). Every key is optional; a missing file means defaults. Keys starting with `_` are notes.
+Paths are relative to the workspace root (the folder holding `.claude/`), in sub-project files too. Every key is optional; a missing file means defaults. Keys starting with `_` are notes.
 
 | Key | Used by | Meaning |
 |---|---|---|
@@ -37,7 +54,8 @@ Paths are relative to the project root (the folder holding `.claude/`). Every ke
 | `tracker.path` / `format` (`terse`\|`timesheet`) / `hours` / `readme_state` | /log, tracker-cleanup, /status | |
 | `rules_card` | prompt hook | file injected on every prompt |
 | `state_file` | session/compact hook, /handoff | handoff note, default `.claude/STATE.md` |
-| `kit_repo` | /retro | path of this repo, where approved fixes go |
+| `kit_repo` | /retro, /new-project | path of this repo, set by the installer |
+| `active` | compact hook, /status | sub-project only: false keeps its CLAUDE.md out of what is restated after compaction |
 | `prompt_commands` | prompt hook | commands whose output is added on every prompt |
 | `state` (list of `{label, cmd}`) | session/compact hook, /status | default: git summary |
 | `compact_reinject` (list of `{file, from, to}`) | compact hook | default: nearest CLAUDE.md in full; `from`/`to` cut a section by heading |
@@ -64,4 +82,4 @@ Paths are relative to the project root (the folder holding `.claude/`). Every ke
 - Cheapest model per job: Haiku for search, formatting and logging; Sonnet for review; Opus for theory and merging.
 - No docformatter: it breaks the `Parameters:` / `-----------` docstrings.
 
-Test a hook without Claude: `echo '{"tool_input":{"command":"rm -rf results/x"},"cwd":"'$PWD'"}' | CLAUDE_PROJECT_DIR=$PWD python3 plugins/gcp/scripts/guard.py pre-bash`. `tests/run_tests.sh` runs the full set.
+Test a hook without Claude: `echo '{"tool_input":{"command":"rm -rf results/x"},"cwd":"'$PWD'"}' | CLAUDE_PROJECT_DIR=$PWD python3 plugins/gcp/scripts/guard.py pre-bash`. `python3 tests/test_hooks.py` runs the full set.

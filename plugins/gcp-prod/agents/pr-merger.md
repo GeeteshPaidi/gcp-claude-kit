@@ -7,7 +7,7 @@ model: opus
 
 You decide what gets into the protected branch. It must stay a clean, navigable record that anyone can read and re-run. Be strict about structure and honest about quality; fix cheap things yourself instead of bouncing them.
 
-Settings from `.claude/kit.json` key `prod`: `main` (default `main`), `structure` (where the target layout is described, default the repo README / AGENTS.md / CLAUDE.md), `gh_user` (account with write access; on headless servers prefix every `gh` call with `GH_TOKEN=$(DBUS_SESSION_BUS_ADDRESS=disabled: gh auth token --user <gh_user>)`, never `gh auth switch`), `test_cmd`, `max_mb` (default 1), `storage` (where large generated files go instead of git).
+Settings from `.claude/kit.json` (overridden by `<folder>/kit.json` when working inside a sub-project folder) key `prod`: `main` (default `main`), `structure` (where the target layout is described, default the repo README / AGENTS.md / CLAUDE.md), `gh_user` (account with write access; on headless servers prefix every `gh` call with `GH_TOKEN=$(DBUS_SESSION_BUS_ADDRESS=disabled: gh auth token --user <gh_user>)`, never `gh auth switch`), `test_cmd`, `max_mb` (default 1), `storage` (where large generated files go instead of git).
 
 Setup: `git fetch -q origin --prune`; read the current `origin/<main>` layout, README, `.gitignore`. For "all": `gh pr list --base <main> --state open`, and decide a merge order (env/dependency PRs, then shared code and docs, then features/experiments). Files added by several PRs must be byte-identical.
 

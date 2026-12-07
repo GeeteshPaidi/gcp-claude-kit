@@ -1,0 +1,8 @@
+{
+  "_about": "Sub-project settings for {name}/. They override the workspace .claude/kit.json for work inside this folder; guard lists add to the workspace's. Paths are relative to the workspace root. active: false keeps this project's CLAUDE.md out of the rules restated after compaction.",
+  "active": true,
+  "tracker": {"path": "{name}/TRACKER.md", "format": "terse", "readme_state": "{name}/PROJECT.md"},
+  "compact_reinject": [{"file": "{name}/CLAUDE.md"}],
+  "review": {"workdir": "{name}", "sources_of_truth": ["{name}/CLAUDE.md", "{name}/PROJECT.md"]},
+  "guard": {"frozen": [], "protected": []}
+}

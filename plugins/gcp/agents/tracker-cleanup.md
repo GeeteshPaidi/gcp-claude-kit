@@ -5,7 +5,7 @@ tools: Read, Edit
 model: haiku
 ---
 
-Tracker path and format come from `.claude/kit.json` (`tracker.path`, default `TRACKER.md`; `tracker.format`, `terse` or `timesheet`). Read the tracker in full first.
+Tracker path and format come from `.claude/kit.json` (`tracker.path`, default `TRACKER.md`; `tracker.format`, `terse` or `timesheet`); a sub-project's own tracker from its `<folder>/kit.json` (default `<folder>/TRACKER.md`). If the user did not say which tracker, ask. Read the tracker in full first.
 
 Both formats:
 - Remove entries that repeat another entry for the same day; tighten wordy lines but keep the proving detail (file/function names, before -> after numbers, bug cause, decisions).

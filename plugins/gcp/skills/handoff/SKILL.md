@@ -5,7 +5,7 @@ allowed-tools: Read, Write, Edit, Bash
 model: haiku
 ---
 
-Path: `state_file` in `.claude/kit.json` (default `.claude/STATE.md`). The gcp hooks re-inject it at session start, after `/clear` and after every compaction, so keep it under ~60 lines. Rewrite it in place; it holds the present state, not a history (history goes to the tracker via `/gcp:log`).
+Path: `state_file` in the workspace `.claude/kit.json` (default `.claude/STATE.md`); one note per workspace, so name the sub-project(s) the task is in. The gcp hooks re-inject it at session start, after `/clear` and after every compaction, so keep it under ~60 lines. Rewrite it in place; it holds the present state, not a history (history goes to the tracker via `/gcp:log`).
 
 ```markdown
 # STATE — <task> (updated <YYYY-MM-DD HH:MM IST>)

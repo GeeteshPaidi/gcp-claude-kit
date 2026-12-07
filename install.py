@@ -1,12 +1,14 @@
-"""Swap a workspace's hand-made Claude Code setup for the gcp kit, in one command.
+"""Put the gcp kit into a workspace, or add a sub-project to one, in one command.
 
-    python install.py <profile> --project <workspace root>            # show the plan, change nothing
-    python install.py <profile> --project <workspace root> --apply    # do it
-    python install.py --undo --project <workspace root>               # put the last run back
+    python install.py <research|prod> --project <root>              # show the plan, change nothing
+    python install.py <research|prod> --project <root> --apply      # do it
+    python install.py add-project <folder> --project <root> --apply  # scaffold a sub-project (paper, service, ...)
+    python install.py --undo --project <root>                       # put the last run back
 
-Profiles: cvpr_2027, PL, sarvam. Old files are moved to .claude/_retired/<time>/ (never deleted), the original
-settings.json is backed up there, and a manifest lets --undo restore everything. Run it from a permanent copy of
-this repo (a git clone): Claude Code reads the plugins straight from this folder, so `git pull` updates them.
+Profiles: research (gcp + gcp-research) and prod (gcp + gcp-prod). Hand-made agents and skills whose names clash
+with the kit's, old hook blocks in settings.json and the scripts they call are moved to .claude/_retired/<time>/
+(never deleted); a manifest lets --undo restore everything. An existing kit.json or rules card is kept. Run it from
+a permanent copy of this repo (a git clone): Claude Code reads the plugins from this folder, so `git pull` updates.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,62 +24,21 @@ import time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
+TEMPLATES = KIT / "templates"
+PLUGINS = KIT / "plugins"
 
-# what each workspace had before the kit; paths under "retire" are relative to <project>/.claude,
-# paths under "retire_config" to the account's config folder (CLAUDE_CONFIG_DIR or ~/.claude)
+# every profile gets the core plugin at user scope and its add-on at project scope
 PROFILES = {
-    "cvpr_2027": {
-        "retire": [
-            "agents/code-cleaner.md",
-            "agents/regression-guard.md",
-            "agents/repo-janitor.md",
-            "agents/theory-reviewer.md",
-            "agents/gpu-perf-auditor.md",
-            "skills/log",
-            "skills/review",
-            "skills/status",
-            "skills/preflight",
-            "hooks/context.sh",
-            "hooks/guard.py",
-            "hooks/statusline.sh",
-        ],
-        "copy": ["kit.json", "rules-card.md"],
-        "drop_settings": ["hooks"],
-        "statusline": True,
-        "global_claude_md": True,
-        "plugins": {"gcp": "user", "gcp-research": "project"},
-    },
-    "PL": {
-        "retire": [
-            "hooks/prompt-reminder.sh",
-            "hooks/reassert-rules-after-compact.sh",
-            "agents/tracker-cleanup.md",
-            "skills/format-file",
-        ],
-        "copy": ["kit.json", "rules-card.md"],
-        "drop_settings": ["hooks"],
-        "statusline": False,
-        "global_claude_md": True,
-        "plugins": {"gcp": "user", "gcp-prod": "project"},
-    },
-    "sarvam": {
-        # shared server account: its own guard stays, and no global CLAUDE.md that teammates' sessions would load
-        "retire_config": ["agents/search.md", "agents/web-lookup.md"],
-        "copy": ["kit.json"],
-        "drop_settings": [],
-        "statusline": False,
-        "global_claude_md": False,
-        "plugins": {"gcp": "user"},
-    },
+    "research": {"plugins": {"gcp": "user", "gcp-research": "project"}, "template": "kit.research.json"},
+    "prod": {"plugins": {"gcp": "user", "gcp-prod": "project"}, "template": "kit.prod.json"},
 }
-
 
 PROJECT: Path | None = None
 
 
 def config_dir() -> Path:
     """The account's config folder: CLAUDE_CONFIG_DIR, else the workspace's own .claude when it holds the login
-    (as on the lab server), else ~/.claude."""
+    (as on a shared lab server), else ~/.claude."""
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         return Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser().resolve()
     if PROJECT and (PROJECT / ".claude" / ".credentials.json").exists():
@@ -89,9 +51,13 @@ class Plan:
 
     def __init__(self, project: Path, apply: bool):
         self.project, self.apply = project, apply
-        self.stamp = time.strftime("%Y%m%d-%H%M%S")
-        self.retired = project / ".claude" / "_retired" / self.stamp
+        stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
+        # one folder per run: two runs in the same second must not share (and overwrite) a manifest
+        while (project / ".claude" / "_retired" / stamp).exists():
+            stamp, n = f"{time.strftime('%Y%m%d-%H%M%S')}-{n:02d}", n + 1
+        self.retired = project / ".claude" / "_retired" / stamp
         self.manifest: list[dict] = []
+        self.added: set[Path] = set()
 
     def say(self, text: str) -> None:
         print(("  done  " if self.apply else "  plan  ") + text)
@@ -111,9 +77,11 @@ class Plan:
             shutil.move(str(path), str(target))
             self.manifest.append({"op": "move", "src": str(path), "dst": str(target)})
 
-    def put(self, source: Path, target: Path, data: bytes | None = None) -> None:
+    def put(self, source: Path | None, target: Path, data: bytes | None = None) -> None:
         """Copy a kit file (or ``data`` in its place) into position, retiring whatever was there first."""
         data = source.read_bytes() if data is None else data
+        # already in place counts as the kit's file too, so a later step does not retire it
+        self.added.add(target)
         if target.exists() and target.read_bytes() == data:
             return
         self.retire(target)
@@ -123,22 +91,9 @@ class Plan:
             target.write_bytes(data)
             self.manifest.append({"op": "add", "dst": str(target)})
 
-    def edit_settings(self, drop: list[str], statusline: str | None) -> None:
-        """Remove old hook blocks from the project's settings.json and point the status line at the kit's."""
-        path = self.project / ".claude" / "settings.json"
-        try:
-            settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        except Exception as error:
-            print(f"  skip   {path}: not valid JSON ({error}); edit it by hand")
-            return
-        changed = {k: settings.pop(k) for k in drop if k in settings}
-        if statusline:
-            settings["statusLine"] = {"type": "command", "command": statusline, "refreshInterval": 30}
-        if not changed and not statusline:
-            return
-        self.say(
-            f"edit   {path}: remove {', '.join(changed) or 'nothing'}" + (", set statusLine" if statusline else "")
-        )
+    def write_settings(self, path: Path, settings: dict, what: str) -> None:
+        """Write the edited settings.json, keeping a backup of the original for --undo."""
+        self.say(f"edit   {path}: {what}")
         if self.apply:
             backup = self.retired / "settings.json.before"
             backup.parent.mkdir(parents=True, exist_ok=True)
@@ -169,32 +124,116 @@ class Plan:
             (self.retired / "manifest.json").write_text(json.dumps(self.manifest, indent=1), encoding="utf-8")
 
 
-def install(profile_name: str, project: Path, apply: bool) -> None:
+# helpers #
+
+
+def kit_names(plugins: list[str]) -> tuple[set[str], set[str]]:
+    """Names of the agents and skills the given kit plugins provide."""
+    agents, skills = set(), set()
+    for plugin in plugins:
+        agents |= {p.stem for p in (PLUGINS / plugin / "agents").glob("*.md")}
+        skills |= {p.name for p in (PLUGINS / plugin / "skills").glob("*") if p.is_dir()}
+    return agents, skills
+
+
+def claude_files_in(command: str, project: Path) -> list[Path]:
+    """Files under <project>/.claude that a hook or status-line command runs (e.g. .claude/hooks/guard.py)."""
+    found = []
+    for rel in re.findall(r"\.claude/[\w./-]+", command):
+        path = project / rel
+        if path.is_file() and path.name not in ("settings.json", "settings.local.json", "kit.json"):
+            found.append(path)
+    return found
+
+
+def hook_commands(hooks: dict) -> list[str]:
+    """Every command string in a settings.json ``hooks`` block (malformed entries are skipped)."""
+    if not isinstance(hooks, dict):
+        return []
+    blocks = [b for value in hooks.values() if isinstance(value, list) for b in value if isinstance(b, dict)]
+    return [h.get("command", "") for b in blocks for h in b.get("hooks") or [] if isinstance(h, dict)]
+
+
+def retire_settings(plan: Plan, statusline: str | None) -> None:
+    """Drop the old hook blocks (and the scripts they run) from the project's settings.json; point the status line
+    at the kit's when asked."""
+    path = plan.project / ".claude" / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except Exception as error:
+        print(f"  skip   {path}: not valid JSON ({error}); edit it by hand")
+        return
+    changes, old_files = [], []
+    if settings.get("hooks"):
+        for command in hook_commands(settings["hooks"]):
+            print(f"  old hook: {command}")
+            old_files += claude_files_in(command, plan.project)
+        settings.pop("hooks")
+        changes.append("remove hooks (the gcp plugin brings its own)")
+    if statusline:
+        old_files += claude_files_in((settings.get("statusLine") or {}).get("command", ""), plan.project)
+        settings["statusLine"] = {"type": "command", "command": statusline, "refreshInterval": 30}
+        changes.append("status line -> kit statusline.py")
+    # a re-run whose old status line already runs the kit's statusline.py must not retire the copy just written
+    for file in dict.fromkeys(f for f in old_files if f not in plan.added):
+        plan.retire(file)
+    if changes:
+        plan.write_settings(path, settings, "; ".join(changes))
+
+
+def kit_config(profile: dict, existing: Path) -> bytes | None:
+    """kit.json to write: the profile template for a new workspace, the existing file with ``kit_repo`` set (so
+    /gcp:retro can commit approved fixes back to this repo), or None when nothing changes."""
+    if existing.is_file():
+        try:
+            config = json.loads(existing.read_text(encoding="utf-8"))
+        except Exception as error:
+            print(f"  keep   {existing} (not valid JSON: {error}; fix it by hand)")
+            return None
+        if config.get("kit_repo") == str(KIT):
+            print(f"  keep   {existing}")
+            return None
+    else:
+        config = json.loads((TEMPLATES / profile["template"]).read_text(encoding="utf-8"))
+    config["kit_repo"] = str(KIT)
+    return (json.dumps(config, indent=2) + "\n").encode("utf-8")
+
+
+# commands #
+
+
+def install(profile_name: str, project: Path, apply: bool, use_global: bool, statusline: bool) -> None:
     profile = PROFILES[profile_name]
-    source = KIT / "projects" / profile_name
     conf = config_dir()
     plan = Plan(project, apply)
     print(f"{'Installing' if apply else 'Plan for'} {profile_name} in {project} (account config: {conf})")
 
-    for rel in profile.get("retire", []):
-        plan.retire(project / ".claude" / rel)
-    for rel in profile.get("retire_config", []):
-        plan.retire(conf / rel)
-    for name in profile["copy"]:
-        data = None
-        if name == "kit.json":
-            # record where this repo lives so /gcp:retro can commit approved fixes back to it
-            config = json.loads((source / name).read_text(encoding="utf-8"))
-            config["kit_repo"] = str(KIT)
-            data = (json.dumps(config, indent=2) + "\n").encode("utf-8")
-        plan.put(source / name, project / ".claude" / name, data)
-    if profile["global_claude_md"]:
+    agents, skills = kit_names(list(profile["plugins"]))
+    for name in sorted(agents):
+        plan.retire(project / ".claude" / "agents" / f"{name}.md")
+    for name in sorted(skills):
+        plan.retire(project / ".claude" / "skills" / name)
+
+    kit_json = project / ".claude" / "kit.json"
+    data = kit_config(profile, kit_json)
+    if data is not None:
+        plan.put(None, kit_json, data)
+    try:
+        card = json.loads(data if data is not None else kit_json.read_bytes()).get("rules_card")
+    except Exception:
+        card = None
+    if card and not (project / card).exists():
+        plan.put(TEMPLATES / "rules-card.md", project / card)
+    elif card:
+        print(f"  keep   {project / card}")
+
+    if use_global:
         plan.put(KIT / "global" / "CLAUDE.md", conf / "CLAUDE.md")
-    statusline = None
-    if profile["statusline"]:
+    command = None
+    if statusline:
         plan.put(KIT / "global" / "statusline.py", conf / "statusline.py")
-        statusline = f'python3 "{conf / "statusline.py"}"'
-    plan.edit_settings(profile["drop_settings"], statusline)
+        command = f'python3 "{conf / "statusline.py"}"'
+    retire_settings(plan, command)
 
     plan.claude("plugin", "marketplace", "add", str(KIT))
     plan.claude("plugin", "marketplace", "update", "gcp-claude-kit")
@@ -205,10 +244,65 @@ def install(profile_name: str, project: Path, apply: bool) -> None:
     if apply:
         print(
             f"\nDone. Old files are in {plan.retired}. Start a new Claude Code session in {project};"
-            " the STATE block should appear. Undo: python install.py --undo --project " + str(project)
+            f" the STATE block should appear. Undo: python3 {KIT / 'install.py'} --undo --project {project}"
         )
     else:
         print("\nNothing changed. Add --apply to do this.")
+
+
+def register(tracker: str, name: str) -> str:
+    """Root tracker text with a row for sub-project ``name`` in its ``## Projects`` table (added if missing)."""
+    row = f"| [{name}]({name}/PROJECT.md) | <one line> | active |"
+    lines = tracker.rstrip("\n").splitlines()
+    if any(line.startswith(f"| [{name}](") for line in lines):
+        return tracker
+    if "## Projects" not in (line.strip() for line in lines):
+        return tracker.rstrip("\n") + f"\n\n## Projects\n\n| Folder | What | Status |\n|---|---|---|\n{row}\n"
+    at = next(i for i, line in enumerate(lines) if line.strip() == "## Projects") + 1
+    while at < len(lines) and not lines[at].strip():
+        at += 1
+    if at < len(lines) and lines[at].startswith("|"):
+        while at < len(lines) and lines[at].startswith("|"):
+            at += 1
+        lines.insert(at, row)
+    else:
+        lines[at:at] = ["| Folder | What | Status |", "|---|---|---|", row, ""]
+    return "\n".join(lines) + "\n"
+
+
+def add_project(name: str, project: Path, apply: bool) -> None:
+    """Scaffold sub-project ``name`` (CLAUDE.md, PROJECT.md, TRACKER.md, kit.json) without overwriting anything, and
+    list it in the workspace TRACKER.md."""
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]*", name):
+        print(f"sub-project must be a top-level folder name (letters, digits, _ . -), not {name!r}")
+        return
+    plan = Plan(project, apply)
+    print(f"{'Adding' if apply else 'Plan for'} sub-project {name} in {project}")
+    if not (project / ".claude" / "kit.json").is_file():
+        print("  NOTE   no .claude/kit.json in the workspace yet: run the research or prod profile first")
+    values = {"{name}": name, "{date}": time.strftime("%Y-%m-%d")}
+    for template in sorted((TEMPLATES / "project").iterdir()):
+        target = project / name / template.name
+        if target.exists():
+            print(f"  keep   {target}")
+            continue
+        text = template.read_text(encoding="utf-8")
+        for key, value in values.items():
+            text = text.replace(key, value)
+        plan.put(None, target, text.encode("utf-8"))
+    tracker = project / "TRACKER.md"
+    before = (
+        tracker.read_text(encoding="utf-8")
+        if tracker.is_file()
+        else (TEMPLATES / "workspace" / "TRACKER.md").read_text(encoding="utf-8")
+    )
+    plan.put(None, tracker, register(before, name).encode("utf-8"))
+    plan.save()
+    print(
+        "\nDone. Fill in PROJECT.md (goal, claims) and the kit.json guard lists."
+        if apply
+        else "\nNothing changed. Add --apply to do this."
+    )
 
 
 def undo(project: Path) -> None:
@@ -236,10 +330,13 @@ def undo(project: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("profile", nargs="?", choices=sorted(PROFILES))
+    parser.add_argument("command", nargs="?", choices=[*sorted(PROFILES), "add-project"])
+    parser.add_argument("name", nargs="?", help="add-project: the sub-project folder name")
     parser.add_argument("--project", required=True, help="workspace root: the folder that holds .claude/")
     parser.add_argument("--apply", action="store_true", help="make the changes (default: only show them)")
     parser.add_argument("--undo", action="store_true", help="reverse the latest --apply in this workspace")
+    parser.add_argument("--no-global", action="store_true", help="skip the standing-rules CLAUDE.md (shared accounts)")
+    parser.add_argument("--statusline", action="store_true", help="install the kit status line")
     args = parser.parse_args()
     global PROJECT
     project = PROJECT = Path(args.project).expanduser().resolve()
@@ -248,10 +345,14 @@ def main() -> int:
         return 2
     if args.undo:
         undo(project)
-    elif args.profile:
-        install(args.profile, project, args.apply)
+    elif args.command == "add-project":
+        if not args.name:
+            parser.error("add-project needs a folder name")
+        add_project(args.name, project, args.apply)
+    elif args.command:
+        install(args.command, project, args.apply, not args.no_global, args.statusline)
     else:
-        parser.error("give a profile, or --undo")
+        parser.error("give a profile (research, prod), add-project <folder>, or --undo")
     return 0
 
 

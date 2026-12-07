@@ -7,7 +7,7 @@ allowed-tools: Bash, Read, Agent, AskUserQuestion
 
 Target: $ARGUMENTS
 
-Settings from `.claude/kit.json`: `gpu` (`disk_path`, `min_free_gb` default 50, `memory_table`, `hold_file` + `hold_default`, `reserve_gib`, `session`, `notes`), `gate` (review gate), project CLAUDE.md for launch conventions. Gate script: `${CLAUDE_PLUGIN_ROOT}/scripts/gate.py` (if the variable is unset, find `gate.py` under `~/.claude/plugins`).
+Settings from `.claude/kit.json` (overridden by `<folder>/kit.json` when working inside a sub-project folder): `gpu` (`disk_path`, `min_free_gb` default 50, `memory_table`, `hold_file` + `hold_default`, `reserve_gib`, `session`, `notes`), `gate` (review gate), the workspace and sub-project CLAUDE.md for launch conventions. Gate script: `${CLAUDE_PLUGIN_ROOT}/scripts/gate.py` (if the variable is unset, find `gate.py` under `~/.claude/plugins`).
 
 1. Code: `python <gate.py> check <folder whose code runs>`. Any FAIL: stop, fix with the user (or run `code-cleaner` / the project's reviewer agent), commit, re-check. Record `git rev-parse --short HEAD` for the run notes.
 2. Disk: `df -h <disk_path>`; estimate the job's output size (weights, predictions, logits, logs); stop if it would leave less than `min_free_gb`.

@@ -1,8 +1,8 @@
 """Guards for actions with lasting effects. Rule hits ask the person; they never block silently.
 
 Usage: ``guard.py pre-write | pre-bash | post-py | post-bash`` with the hook JSON on stdin. Rules come from the
-``guard`` block of ``<project>/.claude/kit.json``; with no file only the built-in rules run. Every mode fails open:
-a bug in the guard never stops work.
+``guard`` blocks of ``<root>/.claude/kit.json`` and every sub-project ``kit.json`` (lists add up); with no file
+only the built-in rules run. Every mode fails open: a bug in the guard never stops work.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def segments(command: str, cwd: Path) -> list[tuple[Path, list[str]]]:
     for token in tokens + [";"]:
         if token in SEPARATORS or (token and set(token) <= set(";&|()")):
             while current and re.match(r"^[A-Za-z_]\w*=", current[0]):
-                current.pop(0)  # leading VAR=value assignments
+                current.pop(0)  # env prefixes are not the program; drop them so argv[0] is the command
             if current:
                 argv = [os.path.expanduser(t) for t in current]
                 out.append((folder, argv))
@@ -76,7 +76,7 @@ def check_rm(argv: list[str], folder: Path, project: Path, protected: list[str])
         if parts is not None and any(under(parts[i:], protected) for i in range(len(parts))):
             hits.append(target)
     if hits:
-        ask(f"recursive delete of {', '.join(hits)} (protected folder in .claude/kit.json guard.protected)")
+        ask(f"recursive delete of {', '.join(hits)} (protected folder in kit.json guard.protected)")
 
 
 def check_git(argv: list[str], folder: Path, branches: list[str]) -> None:
@@ -127,7 +127,7 @@ def pre_write(event: dict, project: Path, guard: dict) -> None:
     path = Path(target)
     parts = rel_parts(path, project)
     if parts is not None and (hit := under(parts, guard.get("frozen", []))):
-        ask(f"edit inside {hit}/, which is frozen (.claude/kit.json guard.frozen)")
+        ask(f"edit inside {hit}/, which is frozen (kit.json guard.frozen)")
     if why := layout_problem(path, project, guard.get("layout", [])):
         ask(why)
     blocked = guard.get("write_blocked_branches", [])
@@ -146,7 +146,7 @@ def pre_bash(event: dict, project: Path, guard: dict) -> None:
     agent = event.get("agent_type") or ""
     cwd = Path(event.get("cwd") or project)
     rules = (DEFAULT_RULES if guard.get("defaults", True) else []) + [
-        (r["pattern"], r.get("reason", "rule in .claude/kit.json"))
+        (r["pattern"], r.get("reason", "rule in kit.json guard.ask"))
         for r in guard.get("ask", [])
         if agent not in r.get("exempt_agents", [])
     ]
@@ -194,7 +194,8 @@ def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     event = read_event()
     project = project_dir(event)
-    config, _ = load_config(project)
+    # the edited file picks its sub-project's settings (e.g. its ruff); guard lists are the union of all
+    config, _ = load_config(project, (event.get("tool_input") or {}).get("file_path"))
     guard = get(config, "guard", {}) or {}
     if mode == "post-py":
         post_py(event, project, config)

@@ -7,7 +7,7 @@ model: sonnet
 
 You maintain the lessons digest so no new experiment repeats an old mistake.
 
-Settings from `.claude/kit.json` key `experiments`: `lessons` (default `docs/LESSONS.md`), `folder` (default `experiments/{name}`), `branch_prefixes` (default `["exp/", "fix/", "docs/"]`), `lessons_branch` (if set, write only on that branch in its own worktree; never switch branches in a shared checkout), `max_lines` (default 350), `timezone` (default IST).
+Settings from `.claude/kit.json` (overridden by `<folder>/kit.json` when working inside a sub-project folder) key `experiments`: `lessons` (default `docs/LESSONS.md`), `folder` (default `experiments/{name}`), `branch_prefixes` (default `["exp/", "fix/", "docs/"]`), `lessons_branch` (if set, write only on that branch in its own worktree; never switch branches in a shared checkout), `max_lines` (default 350), `timezone` (default IST).
 
 Sources:
 - If the project uses git branches for experiments: `git fetch -q origin`, then for every remote branch with a configured prefix, `git ls-tree -r --name-only <ref>` for `FINDINGS.md` / README / STATUS / REPORT files under the experiments folder, read with `git show <ref>:<path>`. Prefer FINDINGS.md.

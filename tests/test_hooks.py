@@ -61,7 +61,15 @@ def test_guard(tmp: Path) -> None:
     (project / "cvpr_2027" / "splits").mkdir()
     (project / "cvpr_2027" / "bench").mkdir()
     make_repo(project)
-    shutil.copy(KIT / "projects" / "cvpr_2027" / "kit.json", project / ".claude" / "kit.json")
+    root = {
+        "guard": {
+            "protected": ["models"],
+            "ask": [{"pattern": "gpu_hold", "reason": "this command touches the standing GPU hold"}],
+        }
+    }
+    paper = {"guard": {"frozen": ["cvpr_2027/splits"], "protected": ["results", "results_seeds"]}}
+    (project / ".claude" / "kit.json").write_text(json.dumps(root))
+    (project / "cvpr_2027" / "kit.json").write_text(json.dumps(paper))
 
     def pre_bash(cmd, cwd=project, **extra):
         return hook("guard.py", "pre-bash", bash_event(cmd, cwd, **extra), project)
@@ -197,6 +205,192 @@ def test_context(tmp: Path) -> None:
     check("no kit.json and no git: session says nothing", not r.stdout.strip(), r.stdout)
 
 
+def test_subprojects(tmp: Path) -> None:
+    project = tmp / "multi"
+    for folder in ("paper_a", "paper_b", "plain"):
+        (project / folder).mkdir(parents=True)
+    (project / ".claude").mkdir()
+    make_repo(project)
+    (project / "CLAUDE.md").write_text("ROOT RULES\n")
+    (project / "paper_a" / "CLAUDE.md").write_text("PAPER A RULES\n")
+    (project / "paper_b" / "CLAUDE.md").write_text("PAPER B RULES\n")
+    (project / "paper_a" / "card.md").write_text("PAPER A CARD")
+    (project / ".claude" / "card.md").write_text("ROOT CARD")
+    (project / "paper_a" / "TRACKER.md").write_text("## Open items\n- [ ] one\n- [ ] two\n- [x] done\n")
+    root = {"rules_card": ".claude/card.md", "state": [{"label": "root", "cmd": "echo r"}]}
+    a = {
+        "rules_card": "paper_a/card.md",
+        "guard": {"frozen": ["paper_a/splits"]},
+        "state": [{"label": "a", "cmd": "echo aa"}],
+    }
+    b = {"active": False, "guard": {"protected": ["results"]}}
+    (project / ".claude" / "kit.json").write_text(json.dumps(root))
+    (project / "paper_a" / "kit.json").write_text(json.dumps(a))
+    (project / "paper_b" / "kit.json").write_text(json.dumps(b))
+
+    r = hook("context.py", "session", {"cwd": str(project)}, project)
+    check(
+        "session lists sub-projects with open items and their state",
+        "paper_a: 2 open items" in r.stdout
+        and "paper_b (inactive)" in r.stdout
+        and "a: aa" in r.stdout
+        and "plain" not in r.stdout,
+        r.stdout,
+    )
+    r = hook("context.py", "prompt", {"cwd": str(project / "paper_a")}, project)
+    check(
+        "prompt inside a sub-project adds its card to the root card",
+        "ROOT CARD" in r.stdout and "PAPER A CARD" in r.stdout,
+        r.stdout,
+    )
+    r = hook("context.py", "prompt", {"cwd": str(project)}, project)
+    check(
+        "prompt at the root has only the root card",
+        "ROOT CARD" in r.stdout and "PAPER A CARD" not in r.stdout,
+        r.stdout,
+    )
+    r = hook("context.py", "compact", {"cwd": str(project)}, project)
+    check(
+        "compact restates root + active sub-projects only",
+        "ROOT RULES" in r.stdout and "PAPER A RULES" in r.stdout and "PAPER B RULES" not in r.stdout,
+        r.stdout,
+    )
+    r = hook("context.py", "compact", {"cwd": str(project / "paper_a")}, project)
+    check(
+        "compact from inside a sub-project restates root once and its own once",
+        r.stdout.count("PAPER A RULES") == 1 and r.stdout.count("ROOT RULES") == 1,
+        r.stdout,
+    )
+
+    def pre_write(path):
+        return hook("guard.py", "pre-write", {"tool_input": {"file_path": str(path)}, "cwd": str(project)}, project)
+
+    check("sub-project frozen folder asks", asks(pre_write(project / "paper_a" / "splits" / "f.json")))
+    check("other folders pass", not pre_write(project / "paper_a" / "bench.py").stdout.strip())
+    r = hook("guard.py", "pre-bash", bash_event("rm -rf paper_b/results/x", project), project)
+    check("sub-project protected folder asks from the root (inactive too)", asks(r), r.stdout)
+    r = hook("guard.py", "pre-bash", bash_event("rm -rf results/x", project / "paper_a"), project)
+    check("protected names apply in every sub-project", asks(r), r.stdout)
+    (project / "paper_b" / "kit.json").write_text(json.dumps({"guard": ["not", "an", "object"]}))
+    r = hook("guard.py", "pre-write", {"tool_input": {"file_path": str(project / "paper_a" / "splits" / "f")}}, project)
+    check("a malformed sub-project guard does not switch the other guards off", asks(r), r.stdout)
+    r = hook("context.py", "session", {"cwd": str(project)}, project)
+    check("a malformed sub-project guard is reported", "guard is not an object" in r.stdout, r.stdout)
+    (project / "paper_b" / "kit.json").write_text("{ broken")
+    r = hook("context.py", "session", {"cwd": str(project)}, project)
+    check("broken sub-project kit.json is reported", "paper_b/kit.json could not be read" in r.stdout, r.stdout)
+
+
+def test_installer(tmp: Path) -> None:
+    project = tmp / "ws"
+    (project / ".claude" / "agents").mkdir(parents=True)
+    (project / ".claude" / "skills" / "log").mkdir(parents=True)
+    (project / ".claude" / "hooks").mkdir()
+    (project / ".claude" / "agents" / "regression-guard.md").write_text("old")
+    (project / ".claude" / "agents" / "my-own.md").write_text("mine")
+    (project / ".claude" / "skills" / "log" / "SKILL.md").write_text("old")
+    (project / ".claude" / "hooks" / "guard.py").write_text("old")
+    (project / ".claude" / "hooks" / "keep.sh").write_text("unrelated")
+    hooks = {
+        "PreToolUse": [
+            {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard.py pre-bash'}],
+            }
+        ]
+    }
+    (project / ".claude" / "settings.json").write_text(json.dumps({"model": "opus", "hooks": hooks}))
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp / "conf"), "PATH": "/usr/bin:/bin"}
+
+    def install(*args, conf=None):
+        if conf:
+            env["CLAUDE_CONFIG_DIR"] = str(conf)
+        return subprocess.run(
+            [sys.executable, str(KIT / "install.py"), *args, "--project", str(project)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    r = install("research")
+    check(
+        "plan changes nothing",
+        r.returncode == 0
+        and (project / ".claude" / "agents" / "regression-guard.md").exists()
+        and "plan  retire" in r.stdout,
+        r.stdout + r.stderr,
+    )
+    r = install("research", "--apply")
+    settings = json.loads((project / ".claude" / "settings.json").read_text())
+    kit = json.loads((project / ".claude" / "kit.json").read_text())
+    check(
+        "apply retires clashing agents/skills and hook scripts, keeps the rest",
+        not (project / ".claude" / "agents" / "regression-guard.md").exists()
+        and not (project / ".claude" / "skills" / "log").exists()
+        and not (project / ".claude" / "hooks" / "guard.py").exists()
+        and (project / ".claude" / "agents" / "my-own.md").exists()
+        and (project / ".claude" / "hooks" / "keep.sh").exists(),
+        r.stdout + r.stderr,
+    )
+    check(
+        "apply drops old hooks, keeps other settings",
+        "hooks" not in settings and settings.get("model") == "opus",
+        str(settings),
+    )
+    check(
+        "apply writes kit.json from the template with kit_repo",
+        kit.get("kit_repo") == str(KIT) and "python" in kit,
+        str(kit),
+    )
+    check(
+        "apply adds rules card and global CLAUDE.md",
+        (project / ".claude" / "rules-card.md").is_file() and (tmp / "conf" / "CLAUDE.md").is_file(),
+    )
+    # the lab-server case: the login (and so statusline.py) lives in the workspace's own .claude
+    for _ in range(2):
+        install("research", "--apply", "--statusline", conf=project / ".claude")
+    command = json.loads((project / ".claude" / "settings.json").read_text())["statusLine"]["command"]
+    install("prod", conf=tmp / "conf")
+    check(
+        "re-running with --statusline keeps the status line script",
+        (project / ".claude" / "statusline.py").is_file() and "statusline.py" in command,
+        command,
+    )
+    (project / ".claude" / "kit.json").write_text(json.dumps({"kit_repo": str(KIT), "mine": 1}))
+    r = install("prod")
+    check("existing kit.json is kept", "keep" in r.stdout and "kit.json" in r.stdout, r.stdout)
+    r = install("add-project", "paper_x", "--apply")
+    files = [project / "paper_x" / n for n in ("CLAUDE.md", "PROJECT.md", "TRACKER.md", "kit.json")]
+    sub = json.loads(files[3].read_text()) if files[3].is_file() else {}
+    tracker = (project / "TRACKER.md").read_text() if (project / "TRACKER.md").is_file() else ""
+    check(
+        "add-project scaffolds the four files with the name filled in",
+        all(f.is_file() for f in files) and sub.get("tracker", {}).get("path") == "paper_x/TRACKER.md",
+        r.stdout + r.stderr,
+    )
+    check("add-project lists it in the workspace tracker", "| [paper_x](paper_x/PROJECT.md)" in tracker, tracker)
+    files[0].write_text("edited")
+    r = install("add-project", "paper_y", "--apply")
+    tracker = (project / "TRACKER.md").read_text()
+    check(
+        "second project goes into the same table",
+        tracker.count("| [paper_") == 2 and tracker.index("paper_y") < tracker.index("## Open items"),
+        tracker,
+    )
+    r = install("add-project", "paper_x", "--apply")
+    check("add-project never overwrites", files[0].read_text() == "edited" and "keep" in r.stdout, r.stdout)
+    for _ in range(4):
+        install("--undo")
+    r = install("--undo")
+    check(
+        "undo restores the original setup",
+        (project / ".claude" / "agents" / "regression-guard.md").is_file()
+        and "hooks" in json.loads((project / ".claude" / "settings.json").read_text())
+        and not (project / "paper_x").joinpath("PROJECT.md").exists(),
+        r.stdout + r.stderr,
+    )
+
+
 def test_gate(tmp: Path) -> None:
     remote, repo = tmp / "remote.git", tmp / "repo"
     sh(tmp, "git", "init", "-q", "--bare", "-b", "main", str(remote))
@@ -286,7 +480,15 @@ def test_misc(tmp: Path) -> None:
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        for test in (test_guard, test_guard_branches_layout, test_context, test_gate, test_misc):
+        for test in (
+            test_guard,
+            test_guard_branches_layout,
+            test_context,
+            test_subprojects,
+            test_installer,
+            test_gate,
+            test_misc,
+        ):
             test(tmp)
     failed = [name for name, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} passed")

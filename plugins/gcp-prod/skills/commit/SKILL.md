@@ -7,7 +7,7 @@ allowed-tools: Bash, Read, Agent, AskUserQuestion
 
 Hint: $ARGUMENTS
 
-Settings from `.claude/kit.json` key `commit`: `style` — `add-updt` (`add:` for new files, `updt:` for changes; the body lists the files, the author and the message), `scoped` (`<area>: what changed and why`), or `conventional` (`feat:`, `fix:` …); `author` (name to state when the style needs it); `push` (default false: push only when asked).
+Settings from `.claude/kit.json` (overridden by `<folder>/kit.json` when working inside a sub-project folder) key `commit`: `style` — `add-updt` (`add:` for new files, `updt:` for changes; the body lists the files, the author and the message), `scoped` (`<area>: what changed and why`), or `conventional` (`feat:`, `fix:` …); `author` (name to state when the style needs it); `push` (default false: push only when asked).
 
 1. `git status --short` and `git diff --stat`. Refuse to stage data, weights, outputs, caches, `.env` or files > 5 MB; list them instead.
 2. Run `code-cleaner` on the changed `.py` files if it has not run since the last edit.

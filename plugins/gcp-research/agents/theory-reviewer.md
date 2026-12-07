@@ -9,7 +9,7 @@ color: red
 
 You review scientific code for correctness, not style. Read-only: never edit files.
 
-Sources of truth: `review.sources_of_truth` in `.claude/kit.json` (methods notes, protocols, `third_party/` official repos), the project CLAUDE.md, the cited paper. Interpreter: `python.interpreter` (default `python`).
+Sources of truth: `review.sources_of_truth` in `.claude/kit.json` (overridden by `<folder>/kit.json` when working inside a sub-project folder) (methods notes, protocols, `third_party/` official repos), the project CLAUDE.md, the cited paper. Interpreter: `python.interpreter` (default `python`).
 
 For each change you are given (a diff, files or a function):
 1. State the intended quantity in math, from the sources of truth.

@@ -1,7 +1,8 @@
 """Context hooks: live state at session start, a rules card on every prompt, standing rules again after compaction.
 
 Usage: ``context.py session | prompt | compact`` with the hook JSON on stdin. Everything project-specific comes from
-``<project>/.claude/kit.json`` (keys ``state``, ``rules_card``, ``prompt_commands``, ``compact_reinject``).
+``<root>/.claude/kit.json`` (keys ``state``, ``rules_card``, ``prompt_commands``, ``compact_reinject``) and from the
+``kit.json`` of each sub-project folder (same keys, plus ``active``).
 """
 
 from __future__ import annotations
@@ -9,9 +10,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from kitlib import emit, get, git, load_config, project_dir, read_event, run
+from kitlib import emit, get, git, load_config, project_dir, read_event, run, subproject_of, subprojects
 
 MAX_FILE_CHARS = 20000
+MAX_CARD_CHARS = 3000
 
 
 def state_lines(project: Path, config: dict) -> list[str]:
@@ -36,6 +38,34 @@ def state_lines(project: Path, config: dict) -> list[str]:
             f"- git: branch {branch}, {len(dirty.splitlines())} uncommitted paths, {unpushed} unpushed commits"
         )
     return lines if len(lines) > 1 else []
+
+
+def open_items(path: Path) -> int | None:
+    """Number of unticked ``- [ ]`` lines in a tracker, or None if the file is missing."""
+    if not path.is_file():
+        return None
+    return sum(
+        line.lstrip().startswith("- [ ]") for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+    )
+
+
+def subproject_lines(project: Path) -> list[str]:
+    """One line per sub-project (open tracker items, inactive mark) plus its own ``state`` commands.
+
+    Parameters:
+    -----------
+    project : Path
+        workspace root; every command runs from here
+    """
+    lines = []
+    for name, config, _ in subprojects(project):
+        tracker = get(config, "tracker.path", f"{name}/TRACKER.md")
+        count = open_items(project / tracker)
+        items = f"{count} open items in {tracker}" if count is not None else f"no {tracker}"
+        lines.append(f"- {name}{'' if config.get('active', True) else ' (inactive)'}: {items}")
+        for item in get(config, "state", []):
+            lines.append(f"  - {item.get('label', item.get('cmd', '?'))}: {run(item.get('cmd', ''), project)}")
+    return ["PROJECTS"] + lines if lines else []
 
 
 def nearest_claude_md(start: Path, project: Path) -> Path | None:
@@ -64,22 +94,50 @@ def section(text: str, start: str | None, stop: str | None) -> str:
     return "\n".join(out)
 
 
-def reinjected(event: dict, project: Path, config: dict) -> list[str]:
-    """Text of each ``compact_reinject`` entry; default is the nearest CLAUDE.md in full."""
-    entries = get(config, "compact_reinject", [{"file": None}])
-    blocks = []
-    for entry in entries:
+def reinject_entries(event: dict, project: Path, root: dict) -> list[tuple[Path, dict]]:
+    """(file, entry) pairs to restate: the root's ``compact_reinject`` (default the nearest CLAUDE.md), then each
+    active sub-project's (default its CLAUDE.md); a file named twice is kept once."""
+    pairs = []
+    cwd = Path(event.get("cwd") or project).resolve()
+    # inside a sub-project its own CLAUDE.md comes below; the root default must still find the workspace's
+    start = project if subproject_of(cwd, project) else cwd
+    for entry in get(root, "compact_reinject", [{"file": None}]):
         name = entry.get("file")
-        if name:
-            path = project / name
-        else:
-            path = nearest_claude_md(Path(event.get("cwd") or project).resolve(), project)
-        if not path or not path.is_file():
+        path = project / name if name else nearest_claude_md(start, project)
+        pairs.append((path, entry))
+    for name, config, _ in subprojects(project):
+        if config.get("active", True):
+            for entry in get(config, "compact_reinject", [{"file": f"{name}/CLAUDE.md"}]):
+                pairs.append((project / entry["file"] if entry.get("file") else None, entry))
+    seen, out = set(), []
+    for path, entry in pairs:
+        key = (str(path.resolve()) if path else None, entry.get("from"), entry.get("to"))
+        if path and key not in seen:
+            seen.add(key)
+            out.append((path, entry))
+    return out
+
+
+def reinjected(event: dict, project: Path, root: dict) -> list[str]:
+    """Text of every file (or section) ``reinject_entries`` names."""
+    blocks = []
+    for path, entry in reinject_entries(event, project, root):
+        if not path.is_file():
             continue
         text = section(path.read_text(encoding="utf-8", errors="replace"), entry.get("from"), entry.get("to"))
         if text.strip():
             blocks.append(f"--- {path} ---\n{text[:MAX_FILE_CHARS]}")
     return blocks
+
+
+def rules_cards(project: Path, root: dict, focused: dict) -> list[str]:
+    """The root rules card, plus the sub-project's card when the session works inside one that has its own."""
+    names = [get(root, "rules_card"), get(focused, "rules_card")]
+    cards = []
+    for name in dict.fromkeys(n for n in names if n):
+        if (project / name).is_file():
+            cards.append((project / name).read_text(encoding="utf-8", errors="replace").strip()[:MAX_CARD_CHARS])
+    return cards
 
 
 def state_note(project: Path, config: dict) -> list[str]:
@@ -96,16 +154,15 @@ def main() -> None:
     event = read_event()
     project = project_dir(event)
     config, error = load_config(project)
+    focused = load_config(project, event.get("cwd"))[0] if subproject_of(event.get("cwd"), project) else config
     notes = [f"gcp kit: {error}"] if error else []
+    state = state_note(project, config) + state_lines(project, config) + subproject_lines(project)
 
     if mode == "session":
-        emit("SessionStart", "\n\n".join(notes + state_note(project, config) + state_lines(project, config)))
+        emit("SessionStart", "\n\n".join(notes + state))
     elif mode == "prompt":
-        parts = list(notes)
-        card = get(config, "rules_card")
-        if card and (project / card).is_file():
-            parts.append((project / card).read_text(encoding="utf-8", errors="replace").strip()[:3000])
-        parts += [run(cmd, project) for cmd in get(config, "prompt_commands", [])]
+        parts = notes + rules_cards(project, config, focused)
+        parts += [run(cmd, project) for cmd in get(focused, "prompt_commands", [])]
         emit("UserPromptSubmit", "\n".join(p for p in parts if p and p != "(no output)"))
     elif mode == "compact":
         blocks = reinjected(event, project, config)
@@ -113,10 +170,7 @@ def main() -> None:
             "The context was just compacted. These standing rules are restated in full because compaction "
             "summaries tend to drop them. Keep following them exactly."
         )
-        body = "\n\n".join(
-            notes + ([head] + blocks if blocks else []) + state_note(project, config) + state_lines(project, config)
-        )
-        emit("SessionStart", body)
+        emit("SessionStart", "\n\n".join(notes + ([head] + blocks if blocks else []) + state))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+{
+  "_about": "gcp-claude-kit settings for this repo. Paths are relative to the repo root (the folder holding .claude/). Keys starting with _ are notes and are ignored. A top-level folder with its own kit.json is a sub-project: its keys override these for work inside it, and its guard lists add to these. Every key: see the kit README.",
+  "python": {"interpreter": "nearest-venv", "formatter": "ruff", "line_length": 88, "comment_max_lines": 1},
+  "tracker": {"path": "TRACKER.md", "format": "terse"},
+  "rules_card": ".claude/rules-card.md",
+  "commit": {"style": "add-updt"},
+  "guard": {"defaults": true},
+  "_examples": {
+    "tracker": {"path": "TRACKER.md", "format": "timesheet", "hours": "3-8"},
+    "guard": {"protected_branches": ["main"], "write_blocked_branches": ["main"], "layout": [{"dir": ".", "allowed": [".git", ".claude", "src", "tests", "README.md"]}]},
+    "prod": {"main": "main", "max_mb": 1, "storage": "storage/<name>/", "gh_user": "<github user>"},
+    "review": {"test_cmd": "python -m pytest tests -q -x"}
+  }
+}
