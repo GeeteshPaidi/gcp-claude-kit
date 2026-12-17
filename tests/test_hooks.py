@@ -166,6 +166,46 @@ def test_guard_prompts(tmp: Path) -> None:
     )
 
 
+def test_guard_powershell(tmp: Path) -> None:
+    """The PowerShell tool gets the same questions, for its own delete and stop commands too."""
+    project = tmp / "ps"
+    (project / ".claude").mkdir(parents=True)
+    make_repo(project)
+    (project / ".claude" / "kit.json").write_text(json.dumps({"guard": {"protected": ["results"]}}))
+    matchers = [
+        block["matcher"]
+        for event in ("PreToolUse", "PostToolUse")
+        for block in json.loads((KIT / "plugins" / "gcp" / "hooks" / "hooks.json").read_text())["hooks"][event]
+    ]
+    check("hooks.json sends PowerShell to the guard", matchers.count("Bash|PowerShell") == 2, str(matchers))
+    risky = (
+        "git push --force origin main",
+        "git.exe push --force origin main",
+        "git status; if ($?) { git reset --hard }",
+        "Remove-Item -Recurse -Force .\\results\\x",
+        "remove-item results\\a, results\\b -rec",
+        "Set-Location results; Remove-Item old -Recurse",
+        "Get-ChildItem | ForEach-Object { Remove-Item -Recurse results\\x }",
+        "Get-Process python | Stop-Process -Force",
+        "Stop-Process -Name python",
+        "taskkill /F /IM python.exe",
+        "cmd /c 'taskkill /IM python.exe'",
+    )
+    quiet = (
+        "Get-ChildItem results\\x | Select-Object -First 5",
+        "Remove-Item -Force results\\a.txt",
+        "Remove-Item -Recurse build",
+        "Stop-Process -Id 1234",
+        "taskkill /PID 1234",
+        "Select-String -Pattern 'pkill' -Path a.txt",
+        "Write-Output 'never git reset --hard'",
+    )
+    for commands, wanted in ((risky, True), (quiet, False)):
+        for cmd in commands:
+            r = hook("guard.py", "pre-bash", bash_event(cmd, project, tool_name="PowerShell"), project)
+            check(f"PowerShell {'asks' if wanted else 'passes'}: {cmd}", asks(r) is wanted, r.stdout + r.stderr)
+
+
 def test_guard_with_rtk(tmp: Path) -> None:
     """With the real rtk hook active, the guard still asks; skipped when rtk is not installed."""
     rtk = shutil.which("rtk")
@@ -735,6 +775,7 @@ if __name__ == "__main__":
         for test in (
             test_guard,
             test_guard_prompts,
+            test_guard_powershell,
             test_guard_with_rtk,
             test_guard_branches_layout,
             test_context,

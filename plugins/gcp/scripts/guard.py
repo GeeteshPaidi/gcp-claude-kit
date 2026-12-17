@@ -39,7 +39,7 @@ DEFAULT_RULES = [
         "the changes saved in the stash are lost",
     ),
     (
-        r"\b(pkill|killall)\b",
+        r"\b(pkill|killall)\b|(?i:\bstop-process\b(?!.*\s-id\b)|\btaskkill\b.*\s/+im\b)",
         "stop every process whose name matches a pattern",
         "it can also stop a long run, or someone else's process",
     ),
@@ -50,10 +50,16 @@ DEFAULT_RULES = [
     ),
 ]
 # these only print, search or store text: a risky command quoted in their arguments is not run
-TEXT_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "gh", "#"}
+TEXT_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "gh", "#", "write-output", "write-host", "select-string"}
 GIT_TEXT_ONLY = {"commit", "log", "grep", "show"}
 # these can run text they are given, so nothing in the command is treated as plain text
-RUNNERS = re.compile(r"(ba|z|da|fi)?sh|eval|exec|source|ssh|wsl|xargs|parallel|python[\d.]*|py|node|perl|ruby")
+RUNNERS = re.compile(
+    r"((ba|z|da|fi|pw)?sh|powershell|cmd|iex|invoke-expression|start-process|eval|exec|source|ssh|wsl|xargs|parallel"
+    r"|python[\d.]*|py|node|perl|ruby)(\.exe)?",
+    re.IGNORECASE,
+)
+# PowerShell's names for a delete; "rm" is one of them too
+PS_DELETE = {"remove-item", "rm", "ri", "del", "erase", "rd", "rmdir"}
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")"}
 
 
@@ -121,7 +127,7 @@ def segments(command: str, cwd: Path) -> list[tuple[Path, list[str]]]:
             if current:
                 argv = strip_rtk([os.path.expanduser(t) for t in current])
                 out.append((folder, argv))
-                if argv[0] == "cd" and len(argv) > 1:
+                if argv[0].lower() in ("cd", "set-location", "sl") and len(argv) > 1:
                     folder = (folder / argv[1]).resolve()
             current = []
         else:
@@ -162,8 +168,8 @@ def runnable_parts(command: str, cwd: Path) -> list[str]:
         # any position, not only the first: sudo, timeout and env come before the real program
         if argv[0] == "." or any(RUNNERS.fullmatch(os.path.basename(token)) for token in argv):
             return [command]
-        program = os.path.basename(argv[0])
-        if program == "git":
+        program = os.path.basename(argv[0]).lower()
+        if program in ("git", "git.exe"):
             argv = ["git", *git_args(argv, folder)[0]]
             if argv[1:] and argv[1] in GIT_TEXT_ONLY:
                 continue
@@ -191,6 +197,21 @@ def check_rm(argv: list[str], folder: Path, project: Path, protected: list[str])
             "deleted files cannot be brought back, and this folder is marked protected (kit.json guard.protected)",
             " ".join(argv),
         )
+
+
+def powershell_as_shell(command: str) -> str:
+    """PowerShell text in the form ``segments`` reads: ``/`` in paths, no line continuations, script blocks split."""
+    return re.sub(r"[{}]", " ; ", command.replace("`\r\n", " ").replace("`\n", " ").replace("\\", "/"))
+
+
+def check_remove_item(argv: list[str], folder: Path, project: Path, protected: list[str]) -> None:
+    """Hand a recursive PowerShell delete (``Remove-Item -Recurse a, b``) to ``check_rm`` in its ``rm -r`` form."""
+    if argv[0].lower() not in PS_DELETE:
+        return
+    # any prefix of -Recurse works; -Force alone also contains an "r", so check_rm cannot read these flags itself
+    if any(re.fullmatch(r"-r(e(c(u(r(se?)?)?)?)?)?(:\$true)?", a, flags=re.IGNORECASE) for a in argv[1:]):
+        targets = [t for a in argv[1:] if not a.startswith("-") for t in a.split(",") if t]
+        check_rm(["rm", "-r", *targets], folder, project, protected)
 
 
 def check_git(argv: list[str], folder: Path, branches: list[str]) -> None:
@@ -260,6 +281,9 @@ def pre_write(event: dict, project: Path, guard: dict) -> None:
 def pre_bash(event: dict, project: Path, guard: dict) -> None:
     """Ask before shell commands with lasting effects, naming what they touch."""
     command = (event.get("tool_input") or {}).get("command", "")
+    powershell = event.get("tool_name") == "PowerShell"
+    if powershell:
+        command = powershell_as_shell(command)
     agent = event.get("agent_type") or ""
     cwd = Path(event.get("cwd") or project)
     if guard.get("defaults", True):
@@ -274,7 +298,7 @@ def pre_bash(event: dict, project: Path, guard: dict) -> None:
                 reason = rule.get("reason", "no reason given")
                 confirm("run a command this project asks about", reason, hit.group())
     for folder, argv in segments(command, cwd):
-        check_rm(argv, folder, project, guard.get("protected", []))
+        (check_remove_item if powershell else check_rm)(argv, folder, project, guard.get("protected", []))
         check_git(argv, folder, guard.get("protected_branches", []))
         if os.path.basename(argv[0]) == "mkdir":
             for target in (a for a in argv[1:] if not a.startswith("-")):

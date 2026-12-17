@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-17 (gcp 1.2.1)
+
+Added
+- The guard also covers the PowerShell tool: the same rules, plus `Remove-Item -Recurse` in protected folders, `Stop-Process` by name and `taskkill /IM`. Stopping one process by its id does not ask.
+
 ## 2026-12-17
 
 Added

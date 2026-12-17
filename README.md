@@ -54,7 +54,7 @@ Third-party plugins and hooks run with your permissions. Review their hooks befo
 
 ## Permission prompts
 
-The guards ask only about commands that would really run: a risky word in a search, an `echo` or a commit message does not prompt. Each question says what Claude wants to do, what could be lost, and which part of the command does it. `permissions.allow` in `global/settings.reference.json` lists read-only commands worth allowing on every machine.
+The guards cover the Bash and PowerShell tools. They ask only about commands that would really run: a risky word in a search, an `echo` or a commit message does not prompt. Each question says what Claude wants to do, what could be lost, and which part of the command does it. `permissions.allow` in `global/settings.reference.json` lists read-only commands worth allowing on every machine.
 
 ## Several projects in one workspace
 
@@ -84,7 +84,7 @@ Paths are relative to the workspace root (the folder holding `.claude/`), in sub
 | `prompt_commands` | prompt hook | commands whose output is added on every prompt |
 | `state` (list of `{label, cmd}`) | session/compact hook, /status | default: git summary |
 | `compact_reinject` (list of `{file, from, to}`) | compact hook | default: nearest CLAUDE.md in full; `from`/`to` cut a section by heading |
-| `guard.enabled` / `defaults` | guards | `defaults`: ask on force-push, `reset --hard`, `clean -f`, `stash drop`, `pkill`/`killall`, `tmux kill-*` |
+| `guard.enabled` / `defaults` | guards | `defaults`: ask on force-push, `reset --hard`, `clean -f`, `stash drop`, `pkill`/`killall` (PowerShell: `Stop-Process` by name, `taskkill /IM`), `tmux kill-*` |
 | `guard.frozen` | pre-write | ask before any edit inside (globs allowed) |
 | `guard.protected` | pre-bash | ask before `rm -r` reaches these folder names |
 | `guard.protected_branches` / `write_blocked_branches` | pre-bash / pre-write | ask on commit/merge/push to them / on edits in a checkout on them |
