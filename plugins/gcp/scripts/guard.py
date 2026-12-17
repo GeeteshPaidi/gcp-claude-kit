@@ -16,16 +16,81 @@ from pathlib import Path
 
 from kitlib import ask, emit, get, git, load_config, project_dir, read_event, rel_parts, resolve_tool, under
 
-# built-in rules: (pattern, reason); kit.json "guard.defaults": false turns them off
+# built-in rules: (pattern, what the command does, what can go wrong); kit.json "guard.defaults": false turns them off
 DEFAULT_RULES = [
-    (r"\bgit\s+push\b.*\s(-f|--force|--force-with-lease)\b", "force-push rewrites remote history"),
-    (r"\bgit\s+reset\s+.*--hard\b|\bgit\s+reset\s+--hard\b", "git reset --hard discards uncommitted work"),
-    (r"\bgit\s+clean\s+-\w*f", "git clean -f deletes untracked files"),
-    (r"\bgit\s+stash\s+(drop|clear)\b", "dropping a stash loses its changes"),
-    (r"\b(pkill|killall)\b", "a pattern kill can end someone else's or a long-running process"),
-    (r"\btmux\s+kill-(window|session|pane|server)\b", "killing a tmux target can end a long run"),
+    (
+        r"\bgit\s+push\b.*\s(-f|--force|--force-with-lease)\b",
+        "force-push: replace the branch on the remote with the local one",
+        "commits that exist only on the remote are lost, for everyone who uses it",
+    ),
+    (
+        r"\bgit\s+reset\s+(.*\s)?--hard\b",
+        "reset the checkout to a commit (git reset --hard)",
+        "edits that are not committed are lost",
+    ),
+    (
+        r"\bgit\s+clean\s+-\w*f",
+        "delete files git does not track (git clean -f)",
+        "new files that were never committed are lost",
+    ),
+    (
+        r"\bgit\s+stash\s+(drop|clear)\b",
+        "delete stashed changes (git stash drop/clear)",
+        "the changes saved in the stash are lost",
+    ),
+    (
+        r"\b(pkill|killall)\b",
+        "stop every process whose name matches a pattern",
+        "it can also stop a long run, or someone else's process",
+    ),
+    (
+        r"\btmux\s+kill-(window|session|pane|server)\b",
+        "close a tmux window, pane or session",
+        "whatever is still running in it stops",
+    ),
 ]
+# these only print, search or store text: a risky command quoted in their arguments is not run
+TEXT_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "gh", "#"}
+GIT_TEXT_ONLY = {"commit", "log", "grep", "show"}
+# these can run text they are given, so nothing in the command is treated as plain text
+RUNNERS = re.compile(r"(ba|z|da|fi)?sh|eval|exec|source|ssh|wsl|xargs|parallel|python[\d.]*|py|node|perl|ruby")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")"}
+
+
+def confirm(what: str, risk: str = "", part: str = "") -> None:
+    """Ask the person in plain words: what would happen, what can go wrong, and the one part of the command that does
+    it (the prompt itself already shows the full script).
+
+    Parameters:
+    -----------
+    what : str
+        the effect, worded to follow "Claude wants to"
+    risk : str
+        what could be lost or broken
+    part : str
+        the piece of the command that triggered the question
+    """
+    part = " ".join(part.split())
+    lines = [f"Claude wants to {what}."]
+    if risk:
+        lines.append(f"Risk: {risk}.")
+    if part:
+        lines.append(f"The part that does it: {part[:160]}{'...' if len(part) > 160 else ''}")
+    ask("\n".join(lines))
+
+
+def strip_rtk(argv: list[str]) -> list[str]:
+    """The command behind an ``rtk`` prefix (``rtk git push``, ``rtk bypass rm -r x``), so every rule sees the real
+    program; other commands come back unchanged."""
+    if os.path.basename(argv[0]) not in ("rtk", "rtk.exe"):
+        return argv
+    rest = argv[1:]
+    for wrapper in ((), ("bypass", "proxy", "run", "err", "test", "summary")):
+        if rest and rest[0] in wrapper:
+            rest = rest[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+    return rest or argv
 
 
 def segments(command: str, cwd: Path) -> list[tuple[Path, list[str]]]:
@@ -42,6 +107,8 @@ def segments(command: str, cwd: Path) -> list[tuple[Path, list[str]]]:
     command = command.replace("\\\n", " ").replace("\n", " ; ")
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    # newlines are gone by now, so a "#" would hide every later command
+    lexer.commenters = ""
     try:
         tokens = list(lexer)
     except ValueError:
@@ -52,7 +119,7 @@ def segments(command: str, cwd: Path) -> list[tuple[Path, list[str]]]:
             while current and re.match(r"^[A-Za-z_]\w*=", current[0]):
                 current.pop(0)  # env prefixes are not the program; drop them so argv[0] is the command
             if current:
-                argv = [os.path.expanduser(t) for t in current]
+                argv = strip_rtk([os.path.expanduser(t) for t in current])
                 out.append((folder, argv))
                 if argv[0] == "cd" and len(argv) > 1:
                     folder = (folder / argv[1]).resolve()
@@ -60,6 +127,49 @@ def segments(command: str, cwd: Path) -> list[tuple[Path, list[str]]]:
         else:
             current.append(token)
     return out
+
+
+def git_args(argv: list[str], folder: Path) -> tuple[list[str], Path]:
+    """Git subcommand with its arguments, and the folder it acts on (global options such as ``-C`` taken off)."""
+    rest, where = argv[1:], folder
+    while rest and rest[0].startswith("-"):
+        if rest[0] == "-C" and len(rest) > 1:
+            where, rest = (folder / rest[1]).resolve(), rest[2:]
+        elif rest[0] == "-c" and len(rest) > 1:
+            rest = rest[2:]
+        else:
+            rest = rest[1:]
+    return rest, where
+
+
+def runnable_parts(command: str, cwd: Path) -> list[str]:
+    """The simple commands in ``command`` that the built-in rules should look at.
+
+    Text that is only printed, searched or stored (a commit message, a grep pattern, a heredoc) is left out, so
+    mentioning ``pkill`` does not prompt. When the text could still be run (a shell, ssh, ``$(...)``), or the quoting
+    cannot be read, the whole command is returned instead.
+    """
+    # the usual commit-message form: a quoted heredoc printed by cat is plain text
+    plain = re.sub(r"\$\(\s*cat <<-?\s*(['\"])(\w+)\1\n.*?\n\s*\2\s*\)", "TEXT", command, flags=re.S)
+    if re.search(r"\$\(|`|<\(", plain):
+        return [command]
+    try:
+        shlex.split(re.sub(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\s*(\n|$)", "\n", plain, flags=re.S))
+    except ValueError:
+        return [command]
+    parts = []
+    for folder, argv in segments(plain, cwd):
+        # any position, not only the first: sudo, timeout and env come before the real program
+        if argv[0] == "." or any(RUNNERS.fullmatch(os.path.basename(token)) for token in argv):
+            return [command]
+        program = os.path.basename(argv[0])
+        if program == "git":
+            argv = ["git", *git_args(argv, folder)[0]]
+            if argv[1:] and argv[1] in GIT_TEXT_ONLY:
+                continue
+        if program not in TEXT_ONLY:
+            parts.append(" ".join(argv))
+    return parts
 
 
 def check_rm(argv: list[str], folder: Path, project: Path, protected: list[str]) -> None:
@@ -76,21 +186,18 @@ def check_rm(argv: list[str], folder: Path, project: Path, protected: list[str])
         if parts is not None and any(under(parts[i:], protected) for i in range(len(parts))):
             hits.append(target)
     if hits:
-        ask(f"recursive delete of {', '.join(hits)} (protected folder in kit.json guard.protected)")
+        confirm(
+            f"delete {', '.join(hits)} and everything inside",
+            "deleted files cannot be brought back, and this folder is marked protected (kit.json guard.protected)",
+            " ".join(argv),
+        )
 
 
 def check_git(argv: list[str], folder: Path, branches: list[str]) -> None:
     """Ask before ``git commit/merge/push`` lands on a protected branch."""
     if os.path.basename(argv[0]) != "git" or not branches:
         return
-    rest, where = argv[1:], folder
-    while rest and rest[0].startswith("-"):
-        if rest[0] == "-C" and len(rest) > 1:
-            where, rest = (folder / rest[1]).resolve(), rest[2:]
-        elif rest[0] == "-c" and len(rest) > 1:
-            rest = rest[2:]
-        else:
-            rest = rest[1:]
+    rest, where = git_args(argv, folder)
     if not rest or rest[0] not in ("commit", "merge", "push"):
         return
     current = git(where, "rev-parse", "--abbrev-ref", "HEAD")
@@ -99,7 +206,11 @@ def check_git(argv: list[str], folder: Path, branches: list[str]) -> None:
     if (rest[0] in ("commit", "merge") and current in branches) or (
         rest[0] == "push" and (to_protected or (len(refs) <= 1 and current in branches))
     ):
-        ask(f"git {rest[0]} on protected branch ({current or 'target'}); work on a branch and open a PR instead")
+        confirm(
+            f"{rest[0]} directly on a protected branch ({current or 'target'})",
+            "the change skips review; the usual way is a separate branch and a pull request",
+            " ".join(argv),
+        )
 
 
 def layout_problem(path: Path, project: Path, layout: list[dict]) -> str | None:
@@ -127,9 +238,12 @@ def pre_write(event: dict, project: Path, guard: dict) -> None:
     path = Path(target)
     parts = rel_parts(path, project)
     if parts is not None and (hit := under(parts, guard.get("frozen", []))):
-        ask(f"edit inside {hit}/, which is frozen (kit.json guard.frozen)")
+        confirm(
+            f"edit {'/'.join(parts)}",
+            f"{hit}/ is marked frozen (kit.json guard.frozen), so results that rely on it may change",
+        )
     if why := layout_problem(path, project, guard.get("layout", [])):
-        ask(why)
+        confirm(f"create {path.name}", why)
     blocked = guard.get("write_blocked_branches", [])
     if blocked:
         folder = path.parent
@@ -137,7 +251,10 @@ def pre_write(event: dict, project: Path, guard: dict) -> None:
             folder = folder.parent
         branch = git(folder, "rev-parse", "--abbrev-ref", "HEAD")
         if branch in blocked:
-            ask(f"this checkout is on '{branch}'; make changes on a branch (worktree) instead")
+            confirm(
+                f"edit {path.name} while the checkout is on '{branch}'",
+                "that branch is protected; the usual way is to edit on a separate branch (worktree)",
+            )
 
 
 def pre_bash(event: dict, project: Path, guard: dict) -> None:
@@ -145,21 +262,24 @@ def pre_bash(event: dict, project: Path, guard: dict) -> None:
     command = (event.get("tool_input") or {}).get("command", "")
     agent = event.get("agent_type") or ""
     cwd = Path(event.get("cwd") or project)
-    rules = (DEFAULT_RULES if guard.get("defaults", True) else []) + [
-        (r["pattern"], r.get("reason", "rule in kit.json guard.ask"))
-        for r in guard.get("ask", [])
-        if agent not in r.get("exempt_agents", [])
-    ]
-    for pattern, reason in rules:
-        if re.search(pattern, command, flags=re.MULTILINE):
-            ask(reason)
+    if guard.get("defaults", True):
+        for part in runnable_parts(command, cwd):
+            for pattern, what, risk in DEFAULT_RULES:
+                if hit := re.search(pattern, part, flags=re.MULTILINE):
+                    confirm(what, risk, part if len(part) <= 160 else hit.group())
+    # project rules match the raw text: they may be about a file name or a redirect, not only a program
+    for rule in guard.get("ask", []):
+        if agent not in rule.get("exempt_agents", []):
+            if hit := re.search(rule["pattern"], command, flags=re.MULTILINE):
+                reason = rule.get("reason", "no reason given")
+                confirm("run a command this project asks about", reason, hit.group())
     for folder, argv in segments(command, cwd):
         check_rm(argv, folder, project, guard.get("protected", []))
         check_git(argv, folder, guard.get("protected_branches", []))
         if os.path.basename(argv[0]) == "mkdir":
             for target in (a for a in argv[1:] if not a.startswith("-")):
                 if why := layout_problem(folder / target, project, guard.get("layout", [])):
-                    ask(why)
+                    confirm(f"create the folder {target}", why, " ".join(argv))
 
 
 def post_bash(event: dict, project: Path, guard: dict) -> None:

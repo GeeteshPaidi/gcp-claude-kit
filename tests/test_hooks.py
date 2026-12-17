@@ -18,11 +18,24 @@ PY = [str(CORE / "py.sh")]
 results = []
 
 
+def find_bash() -> str:
+    """Bash to run the hooks with: on Windows the Git Bash that Claude Code uses, not the WSL one in System32."""
+    git = shutil.which("git")
+    if os.name == "nt" and git:
+        for folder in Path(git).resolve().parents:
+            if (folder / "bin" / "bash.exe").is_file():
+                return str(folder / "bin" / "bash.exe")
+    return "bash"
+
+
+BASH = find_bash()
+
+
 def hook(script: str, mode: str, event: dict, project: Path) -> subprocess.CompletedProcess:
     """Run a hook through the bash launcher exactly as hooks.json does."""
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
     return subprocess.run(
-        ["bash", *PY, str(CORE / script), mode],
+        [BASH, *PY, str(CORE / script), mode],
         input=json.dumps(event),
         capture_output=True,
         text=True,
@@ -101,6 +114,79 @@ def test_guard(tmp: Path) -> None:
     good.write_text("def f():\n    return 1\n")
     r = hook("guard.py", "post-py", {"tool_input": {"file_path": str(good)}}, project)
     check("post-py passes clean code", r.returncode == 0 and not r.stderr.strip(), r.stderr)
+
+
+def test_guard_prompts(tmp: Path) -> None:
+    """Text that is never run does not prompt, hidden commands still do, and the question is readable."""
+    project = tmp / "prompts"
+    (project / ".claude").mkdir(parents=True)
+    make_repo(project)
+    (project / ".claude" / "kit.json").write_text(json.dumps({"guard": {"protected": ["results"]}}))
+
+    def pre_bash(cmd):
+        return hook("guard.py", "pre-bash", bash_event(cmd, project), project)
+
+    quiet = {
+        "searching for a risky word": "grep -rn 'pkill' src | head -5",
+        "a commit message about it": "git commit -m 'ask before git push --force and pkill'",
+        "a commit message in a heredoc": "git commit -m \"$(cat <<'EOF'\nnever run pkill\nEOF\n)\"",
+        "a -f flag of a later command": "git push origin exp/a && cp -f a b",
+        "a note with a risky word": "echo 'do not use git reset --hard'",
+    }
+    for name, cmd in quiet.items():
+        r = pre_bash(cmd)
+        check(f"no prompt for {name}", r.returncode == 0 and not r.stdout.strip(), r.stdout)
+    risky = {
+        "ssh": "ssh host 'pkill -f train.py'",
+        "bash -c": "bash -c 'git reset --hard'",
+        "echo piped to sh": "echo 'pkill -f x' | sh",
+        "command substitution": 'echo "$(git push --force)"',
+        "sudo": "sudo pkill -f x",
+        "a comment line before it": "ls # list\npkill -f x",
+        "an apostrophe in a comment": "ls # don't\npkill -f x",
+        "git -C": "git -C sub push --force origin x",
+        "rtk git push": "rtk git push --force",
+        "rtk bypass rm": "rtk bypass rm -r results/x",
+        "rtk with a flag": "rtk -v bypass rm -rf results/x",
+        "rtk bypass pkill": "rtk bypass pkill -f x",
+        "a comment before rm": "ls # list\nrm -r results/x",
+    }
+    for name, cmd in risky.items():
+        r = pre_bash(cmd)
+        check(f"still asks: {name}", asks(r), r.stdout + r.stderr)
+    r = pre_bash("cd /tmp && echo start && git push --force origin exp/x && " + "echo padding; " * 40)
+    reason = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if asks(r) else ""
+    check(
+        "the question says what, the risk and only the part that matters",
+        reason.startswith("Claude wants to force-push")
+        and "Risk: " in reason
+        and "git push --force origin exp/x" in reason
+        and "padding" not in reason,
+        reason,
+    )
+
+
+def test_guard_with_rtk(tmp: Path) -> None:
+    """With the real rtk hook active, the guard still asks; skipped when rtk is not installed."""
+    rtk = shutil.which("rtk")
+    if not rtk or subprocess.run([rtk, "gain"], capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
+        print("SKIP guard with the rtk hook active (rtk is not installed)")
+        return
+    project = tmp / "rtk"
+    (project / ".claude").mkdir(parents=True)
+    make_repo(project)
+    (project / ".claude" / "kit.json").write_text(json.dumps({"guard": {"protected": ["results"]}}))
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp / "rtk-conf")}
+    for cmd in ("git push --force", "rm -r results/x", "pkill"):
+        event = {**bash_event(cmd, project), "tool_name": "Bash", "hook_event_name": "PreToolUse"}
+        r = subprocess.run([rtk, "hook", "claude"], input=json.dumps(event), capture_output=True, text=True, env=env)
+        out = json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
+        # an "ask" wins over "allow", but rtk should not be voting at all
+        check(f"rtk does not approve: {cmd}", out.get("permissionDecision") in (None, "ask"), r.stdout)
+        check(f"guard asks next to rtk: {cmd}", asks(hook("guard.py", "pre-bash", event, project)))
+        rewritten = out.get("updatedInput", {}).get("command", f"rtk bypass {cmd}")
+        r = hook("guard.py", "pre-bash", bash_event(rewritten, project), project)
+        check(f"guard asks for the rewritten form: {rewritten}", asks(r), r.stdout)
 
 
 def test_guard_branches_layout(tmp: Path) -> None:
@@ -391,6 +477,172 @@ def test_installer(tmp: Path) -> None:
     )
 
 
+FAKE_TOOL = """
+import json, os, shutil, sys
+from pathlib import Path
+name, args, conf = sys.argv[1], sys.argv[2:], Path(os.environ["CLAUDE_CONFIG_DIR"])
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(" ".join([name, *args]) + "\\n")
+if name == "rtk":
+    if args == ["gain"]:
+        sys.exit(int(os.environ.get("FAKE_RTK_WRONG", "0")))
+    if args == ["--version"]:
+        print("rtk 9.9.9")
+    if args[0] == "init":
+        conf = Path(os.environ["FAKE_RTK_HOME"]) if os.environ.get("FAKE_RTK_HOME") else conf
+        conf.mkdir(parents=True, exist_ok=True)
+        path = conf / "settings.json"
+        data = json.loads(path.read_text()) if path.exists() else {}
+        block = {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude"}]}
+        data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(block)
+        path.write_text(json.dumps(data))
+elif name == "node":
+    print(os.environ.get("FAKE_NODE", "v24.0.0"))
+elif name == "npx":
+    skill = conf / "skills" / "archify"
+    if "remove" in args:
+        shutil.rmtree(skill)
+    else:
+        skill.mkdir(parents=True)
+        (skill / "package.json").write_text('{"version": "3.0.0"}')
+elif name == "claude" and "list" in args:
+    print('[{"id": "visual-explainer@visual-explainer-marketplace", "version": "0.1.0"}]')
+"""
+
+
+def test_extras(tmp: Path) -> None:
+    """Output style and third-party extras, with stand-ins for rtk, npx, node and claude."""
+    project, conf, home, tools = tmp / "xws", tmp / "xconf", tmp / "xhome", tmp / "tools"
+    for folder in (project / ".claude", conf, home, tools):
+        folder.mkdir(parents=True)
+    (tools / "fake.py").write_text(FAKE_TOOL)
+    for name in ("rtk", "npx", "node", "claude"):
+        if os.name == "nt":
+            (tools / f"{name}.cmd").write_text(f'@"{sys.executable}" "{tools / "fake.py"}" {name} %*\n')
+        else:
+            (tools / name).write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tools / "fake.py"}" {name} "$@"\n')
+            (tools / name).chmod(0o755)
+    log = tmp / "calls.log"
+    env = {
+        **os.environ,
+        "CLAUDE_CONFIG_DIR": str(conf),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "DISPLAY": ":0",
+        "FAKE_LOG": str(log),
+        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+    }
+    every = ("--with-rtk", "--with-visual-explainer", "--with-archify")
+
+    def install(*args, **extra):
+        return subprocess.run(
+            [sys.executable, str(KIT / "install.py"), *args, "--project", str(project)],
+            capture_output=True,
+            text=True,
+            env={**env, **extra},
+        )
+
+    def settings(folder=conf):
+        path = folder / "settings.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def calls():
+        return log.read_text() if log.exists() else ""
+
+    before = {"model": "opus", "outputStyle": "Concise"}
+    (conf / "settings.json").write_text(json.dumps(before))
+    r = install("research", *every)
+    check(
+        "dry run lists every extra and changes nothing",
+        all(
+            t in r.stdout
+            for t in ("Concise -> answer-first", "rtk init", "nicobailon/visual-explainer", "npx -y skills")
+        )
+        and settings() == before
+        and not (conf / "skills").exists()
+        and "init" not in calls(),
+        r.stdout + r.stderr,
+    )
+    card = project / ".claude" / "rules-card.md"
+    card.write_text("MY RULES\n")
+    r = install("research", "--apply", *every)
+    check(
+        "apply sets the output style and keeps other settings",
+        settings().get("outputStyle") == "answer-first"
+        and settings().get("model") == "opus"
+        and (conf / "output-styles" / "answer-first.md").is_file(),
+        r.stdout + r.stderr,
+    )
+    check("apply puts the rtk hook in the config folder", "rtk hook claude" in json.dumps(settings()), r.stdout)
+    check("rtk is called with --hook-only", "rtk init -g --hook-only" in calls(), calls())
+    check("archify lands in the config folder", (conf / "skills" / "archify").is_dir(), r.stdout)
+    check(
+        "an existing rules card gets the rtk line", card.read_text().startswith("MY RULES\n- If rtk"), card.read_text()
+    )
+    check("versions are printed", all(v in r.stdout for v in ("9.9.9", "0.1.0", "3.0.0")), r.stdout)
+    changed = {**settings(), "theme": "dark"}
+    (conf / "settings.json").write_text(json.dumps(changed))
+    r = install("--undo")
+    check(
+        "undo restores the old style, drops the rtk hook, keeps later settings",
+        settings() == {**before, "theme": "dark"},
+        str(settings()) + r.stdout + r.stderr,
+    )
+    check(
+        "undo removes archify, the style file and the card line",
+        not (conf / "skills" / "archify").exists()
+        and not (conf / "output-styles" / "answer-first.md").exists()
+        and card.read_text() == "MY RULES\n",
+        r.stdout + r.stderr,
+    )
+    check(
+        "undo names the plugin that stays and how to remove it", "claude plugin uninstall visual-" in r.stdout, r.stdout
+    )
+
+    (conf / "settings.json").write_text(json.dumps(before))
+    log.unlink()
+    r = install("research", "--apply", "--no-output-style")
+    check(
+        "without flags no extra is touched, --no-output-style keeps the style",
+        settings() == before and not any(t in calls() for t in ("rtk", "npx", "visual")),
+        calls() + r.stderr,
+    )
+    r = install("research", "--apply", "--no-global")
+    check("--no-global still sets the output style", settings().get("outputStyle") == "answer-first", r.stdout)
+    (conf / "settings.json").write_text(json.dumps({"outputStyle": "Mine"}))
+    r = install("--undo")
+    check("undo keeps a style chosen after the install", settings() == {"outputStyle": "Mine"}, r.stdout)
+    r = install("research", "--apply", "--with-rtk", FAKE_RTK_WRONG="1")
+    check(
+        "a wrong rtk prints the official install command and stops that step",
+        "rtk-ai/rtk/master/install.sh" in r.stdout and "Rust Type Kit" in r.stdout and "hooks" not in settings(),
+        r.stdout + r.stderr,
+    )
+    r = install("research", "--apply", "--with-rtk", FAKE_RTK_HOME=str(home / ".claude"))
+    check(
+        "a hook written to ~/.claude is moved to the config folder",
+        "rtk hook claude" in json.dumps(settings()) and "hooks" not in settings(home / ".claude"),
+        r.stdout + r.stderr,
+    )
+    r = install("research", "--apply", "--with-archify", FAKE_NODE="v18.0.0")
+    check(
+        "archify is skipped on an old Node",
+        "needs Node" in r.stdout and not (conf / "skills" / "archify").exists(),
+        r.stdout,
+    )
+
+    # the lab-server case: the workspace's own .claude is the account config, so both share one settings.json
+    own = project / ".claude"
+    lab = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo old"}]}]}}
+    (own / "settings.json").write_text(json.dumps(lab))
+    install("research", "--apply", "--with-rtk", CLAUDE_CONFIG_DIR=str(own))
+    install("research", "--apply", CLAUDE_CONFIG_DIR=str(own))
+    text = json.dumps(settings(own))
+    check(
+        "a later install keeps the rtk hook and drops the old one", "rtk hook" in text and "echo old" not in text, text
+    )
+
+
 def test_gate(tmp: Path) -> None:
     remote, repo = tmp / "remote.git", tmp / "repo"
     sh(tmp, "git", "init", "-q", "--bare", "-b", "main", str(remote))
@@ -482,10 +734,13 @@ if __name__ == "__main__":
         tmp = Path(folder)
         for test in (
             test_guard,
+            test_guard_prompts,
+            test_guard_with_rtk,
             test_guard_branches_layout,
             test_context,
             test_subprojects,
             test_installer,
+            test_extras,
             test_gate,
             test_misc,
         ):

@@ -5,6 +5,9 @@
     python install.py add-project <folder> --project <root> --apply  # scaffold a sub-project (paper, service, ...)
     python install.py --undo --project <root>                       # put the last run back
 
+Every install also sets the answer-first output style (--no-output-style skips it). Third-party extras are opt-in:
+--with-rtk, --with-visual-explainer, --with-archify (see extras.py and the README).
+
 Profiles: research (gcp + gcp-research) and prod (gcp + gcp-prod). Hand-made agents and skills whose names clash
 with the kit's, old hook blocks in settings.json and the scripts they call are moved to .claude/_retired/<time>/
 (never deleted); a manifest lets --undo restore everything. An existing kit.json or rules card is kept. Run it from
@@ -18,10 +21,11 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
+
+import extras
 
 KIT = Path(__file__).resolve().parent
 TEMPLATES = KIT / "templates"
@@ -32,6 +36,8 @@ PROFILES = {
     "research": {"plugins": {"gcp": "user", "gcp-research": "project"}, "template": "kit.research.json"},
     "prod": {"plugins": {"gcp": "user", "gcp-prod": "project"}, "template": "kit.prod.json"},
 }
+
+OUTPUT_STYLE = "answer-first"
 
 PROJECT: Path | None = None
 
@@ -103,20 +109,41 @@ class Plan:
             path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
             self.manifest.append({"op": "settings", "dst": str(path), "backup": str(backup) if backup.exists() else ""})
 
-    def claude(self, *args: str) -> None:
-        """Run one Claude Code CLI command; on failure, say what to type instead."""
-        line = "claude " + " ".join(args)
-        self.say(line)
-        if not self.apply:
+    def set_key(self, path: Path, key: str, value: str) -> None:
+        """Set one top-level key of a settings.json, recording the previous value. Only that key is restored by
+        --undo, so settings Claude Code writes to the same file in the meantime survive."""
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except Exception as error:
+            print(f"  skip   {path}: not valid JSON ({error}); set {key} to {value} by hand")
             return
-        exe = shutil.which("claude")
-        env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir())}
-        result = (
-            subprocess.run([exe, *args], cwd=self.project, capture_output=True, text=True, env=env) if exe else None
-        )
-        if not result or result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip().splitlines()[-1:] if result else ["claude not on PATH"]
+        if settings.get(key) == value:
+            return
+        self.say(f"edit   {path}: {key} {settings.get(key, '(not set)')} -> {value}")
+        if self.apply:
+            step = {"op": "key", "dst": str(path), "key": key, "new": value, "had": key in settings}
+            self.manifest.append({**step, "old": settings.get(key)})
+            settings[key] = value
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+
+    def command(self, *args: str) -> bool:
+        """Run one command line tool against the account config; on failure, say what to type instead.
+
+        Parameters:
+        -----------
+        args : str
+            program name and its arguments
+        """
+        self.say(" ".join(args))
+        if not self.apply:
+            return True
+        result = extras.run(config_dir(), *args, cwd=self.project)
+        if result is None or result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()[-1:] if result else [f"{args[0]} not found"]
             print(f"  NOTE   that failed ({' '.join(detail)}); run it yourself from {self.project}")
+            return False
+        return True
 
     def save(self) -> None:
         if self.apply and self.manifest:
@@ -165,11 +192,16 @@ def retire_settings(plan: Plan, statusline: str | None) -> None:
         return
     changes, old_files = [], []
     if settings.get("hooks"):
-        for command in hook_commands(settings["hooks"]):
+        # on a lab server this is also the account's settings.json, where the rtk hook lives: keep that one
+        kept, old = extras.split_rtk(settings["hooks"])
+        for command in hook_commands(old):
             print(f"  old hook: {command}")
             old_files += claude_files_in(command, plan.project)
-        settings.pop("hooks")
-        changes.append("remove hooks (the gcp plugin brings its own)")
+        if old or not kept:
+            settings.pop("hooks")
+            if kept:
+                settings["hooks"] = kept
+            changes.append("remove hooks (the gcp plugin brings its own)")
     if statusline:
         old_files += claude_files_in((settings.get("statusLine") or {}).get("command", ""), plan.project)
         settings["statusLine"] = {"type": "command", "command": statusline, "refreshInterval": 30}
@@ -202,7 +234,9 @@ def kit_config(profile: dict, existing: Path) -> bytes | None:
 # commands #
 
 
-def install(profile_name: str, project: Path, apply: bool, use_global: bool, statusline: bool) -> None:
+def install(args: argparse.Namespace, project: Path) -> None:
+    """Carry out (or only plan) one profile install with the flags given on the command line."""
+    profile_name, apply = args.command, args.apply
     profile = PROFILES[profile_name]
     conf = config_dir()
     plan = Plan(project, apply)
@@ -227,18 +261,33 @@ def install(profile_name: str, project: Path, apply: bool, use_global: bool, sta
     elif card:
         print(f"  keep   {project / card}")
 
-    if use_global:
+    if not args.no_global:
         plan.put(KIT / "global" / "CLAUDE.md", conf / "CLAUDE.md")
+    if not args.no_output_style:
+        plan.put(KIT / "global" / "output-styles" / f"{OUTPUT_STYLE}.md", conf / "output-styles" / f"{OUTPUT_STYLE}.md")
     command = None
-    if statusline:
+    if args.statusline:
         plan.put(KIT / "global" / "statusline.py", conf / "statusline.py")
         command = f'python3 "{conf / "statusline.py"}"'
     retire_settings(plan, command)
+    if not args.no_output_style:
+        plan.set_key(conf / "settings.json", "outputStyle", OUTPUT_STYLE)
+        for name in ("settings.json", "settings.local.json"):
+            style = extras.read_settings(project / ".claude" / name).get("outputStyle")
+            if style and style != OUTPUT_STYLE and project / ".claude" != conf:
+                print(f"  NOTE   {project / '.claude' / name} sets outputStyle {style!r}, which wins in this workspace")
 
-    plan.claude("plugin", "marketplace", "add", str(KIT))
-    plan.claude("plugin", "marketplace", "update", "gcp-claude-kit")
+    plan.command("claude", "plugin", "marketplace", "add", str(KIT))
+    plan.command("claude", "plugin", "marketplace", "update", "gcp-claude-kit")
     for plugin, scope in profile["plugins"].items():
-        plan.claude("plugin", "install", f"{plugin}@gcp-claude-kit", "--scope", scope)
+        plan.command("claude", "plugin", "install", f"{plugin}@gcp-claude-kit", "--scope", scope)
+
+    if args.with_rtk and extras.add_rtk(plan, conf) and card:
+        extras.add_card_line(plan, project / card)
+    if args.with_visual_explainer:
+        extras.add_visual_explainer(plan, conf)
+    if args.with_archify:
+        extras.add_archify(plan, conf)
     plan.save()
 
     if apply:
@@ -305,6 +354,25 @@ def add_project(name: str, project: Path, apply: bool) -> None:
     )
 
 
+def restore_key(step: dict) -> bool:
+    """Put back the settings value a run replaced; False (with a note) when it was changed again since."""
+    path = Path(step["dst"])
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as error:
+        print(f"  skip   {path}: {error}; {step['key']} was {step['old']!r}")
+        return False
+    if settings.get(step["key"]) != step["new"]:
+        print(f"  keep   {path}: {step['key']} was changed since the install")
+        return False
+    if step["had"]:
+        settings[step["key"]] = step["old"]
+    else:
+        settings.pop(step["key"])
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
 def undo(project: Path) -> None:
     """Reverse the latest run: remove added files, move retired ones back, restore settings.json."""
     runs = sorted((project / ".claude" / "_retired").glob("*/manifest.json"))
@@ -312,6 +380,7 @@ def undo(project: Path) -> None:
         print("no install to undo")
         return
     manifest = json.loads(runs[-1].read_text(encoding="utf-8"))
+    left = []
     for step in reversed(manifest):
         if step["op"] == "add":
             Path(step["dst"]).unlink(missing_ok=True)
@@ -323,9 +392,17 @@ def undo(project: Path) -> None:
                 shutil.copy2(step["backup"], step["dst"])
             else:
                 Path(step["dst"]).unlink(missing_ok=True)
+        elif step["op"] == "key":
+            if not restore_key(step):
+                continue
+        elif problem := extras.undo(step):
+            left.append(problem)
+            continue
         print(f"  undone {step['op']} {step.get('src') or step['dst']}")
     runs[-1].rename(runs[-1].with_name("manifest.undone.json"))
     print("Files restored. Plugins stay installed: remove them with `claude plugin uninstall <name>@gcp-claude-kit`.")
+    for line in left:
+        print(f"Still installed: {line}")
 
 
 def main() -> int:
@@ -337,6 +414,10 @@ def main() -> int:
     parser.add_argument("--undo", action="store_true", help="reverse the latest --apply in this workspace")
     parser.add_argument("--no-global", action="store_true", help="skip the standing-rules CLAUDE.md (shared accounts)")
     parser.add_argument("--statusline", action="store_true", help="install the kit status line")
+    parser.add_argument("--no-output-style", action="store_true", help="skip the answer-first output style")
+    parser.add_argument("--with-rtk", action="store_true", help="add the rtk hook (shorter command output)")
+    parser.add_argument("--with-visual-explainer", action="store_true", help="add visual-explainer (needs a browser)")
+    parser.add_argument("--with-archify", action="store_true", help="add the archify diagram skill (needs Node)")
     args = parser.parse_args()
     global PROJECT
     project = PROJECT = Path(args.project).expanduser().resolve()
@@ -350,7 +431,7 @@ def main() -> int:
             parser.error("add-project needs a folder name")
         add_project(args.name, project, args.apply)
     elif args.command:
-        install(args.command, project, args.apply, not args.no_global, args.statusline)
+        install(args, project)
     else:
         parser.error("give a profile (research, prod), add-project <folder>, or --undo")
     return 0

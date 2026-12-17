@@ -26,7 +26,7 @@ except Exception:
 cwd = (data.get("workspace") or {}).get("project_dir") or data.get("cwd") or os.getcwd()
 used = (data.get("context_window") or {}).get("total_input_tokens") or 0
 parts = [(data.get("model") or {}).get("display_name", "?"), f"ctx {used // 1000}k"]
-branch = run("git branch --show-current 2>/dev/null", cwd)
+branch = run("git branch --show-current", cwd)
 if branch not in ("?", ""):
     parts.append(branch)
 try:

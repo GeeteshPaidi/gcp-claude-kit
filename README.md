@@ -8,7 +8,7 @@ One Claude Code setup for every project. Tools are written once and generic; eac
 | `gcp-research` | research repos | Agents: `theory-reviewer`, `gpu-perf-auditor`, `lessons-curator`. Skills: `/gcp-research:preflight`, `/gcp-research:new-experiment`. `scripts/gate.py` (commit review gate), experiment README/FINDINGS templates |
 | `gcp-prod` | product / team repos | Agent: `pr-merger`. Skill: `/gcp-prod:commit`. Templates: CI workflow, git pre-commit hook |
 
-`global/` holds what plugins cannot carry: `CLAUDE.md` (standing rules → `~/.claude/CLAUDE.md`), `statusline.py`, and `settings.reference.json`. `templates/` holds the starting `kit.json` per profile, a rules card, the workspace tracker and the four sub-project files. A workspace's real `kit.json` lives and is versioned in that workspace, never here.
+`global/` holds what plugins cannot carry: `CLAUDE.md` (standing rules → `~/.claude/CLAUDE.md`), `output-styles/answer-first.md` (how replies are written), `statusline.py`, and `settings.reference.json`. `templates/` holds the starting `kit.json` per profile, a rules card, the workspace tracker and the four sub-project files. A workspace's real `kit.json` lives and is versioned in that workspace, never here.
 
 ## Install into a workspace
 
@@ -27,9 +27,34 @@ python3 gcp-claude-kit/install.py add-project <folder> --project <root> --apply 
 python3 gcp-claude-kit/install.py --undo --project <workspace root>              # put the last run back
 ```
 
-Flags: `--statusline` installs the kit status line; `--no-global` skips the standing-rules CLAUDE.md (for a shared account whose sessions other people also run).
+Flags: `--statusline` installs the kit status line; `--no-global` skips the standing-rules CLAUDE.md (for a shared account whose sessions other people also run); `--no-output-style` skips the answer-first output style, which is otherwise set on every machine, also with `--no-global`. The `--with-...` flags are under [Third-party extras](#third-party-extras).
 
 The installer moves to `.claude/_retired/<time>/` (nothing is deleted): hand-made agents and skills whose names clash with the kit's, the `hooks` block of the project `settings.json` (backed up) and the `.claude/` scripts those hooks run. It writes `kit.json` from the profile template only if there is none (an existing one only gets `kit_repo` set), adds the rules card if missing, installs `global/CLAUDE.md` (old one retired) and the plugins from this folder. The account's config folder is found automatically (CLAUDE_CONFIG_DIR, else the workspace's `.claude` if it holds the login, else `~/.claude`).
+
+## Third-party extras
+
+Opt-in, one flag each. None is copied into this repo: the installer calls the tool's own installer, against the account's config folder. Every step shows in the dry run.
+
+| Extra | Flag | Where | Version tested (2026-12-17) | `--undo` |
+|---|---|---|---|---|
+| [rtk](https://github.com/rtk-ai/rtk) (Rust Token Killer: shortens command output) | `--with-rtk` | every machine | 1.4.0 | removes the hook; the program stays |
+| [visual-explainer](https://github.com/nicobailon/visual-explainer) (HTML explanation pages) | `--with-visual-explainer` | laptop only, it needs a browser | 0.16.0 | stays; prints the uninstall command |
+| [archify](https://github.com/tt-a1i/archify) (diagrams) | `--with-archify` | on demand, for pipeline and data-flow figures; needs Node 22.20+ | 3.3.5 | removes the skill |
+
+The version installed on a machine is printed and kept in that run's `.claude/_retired/<time>/manifest.json`.
+
+- **rtk**: install the program first; without it the installer prints the official command and skips the step. Never `cargo install rtk`: on crates.io that name is another project (Rust Type Kit). Only the hook is added, nothing in `CLAUDE.md`. `rtk bypass <command>` gives full raw output when it is needed (for example full tracebacks). The guards see through `rtk` and `rtk bypass`. The default build contains a source-available part (Business Source License 1.1); `RTK_EDITION=oss` in front of `sh` in the install command gives the Apache-2.0 build.
+- **visual-explainer**: writes its pages to `~/.agents/diagrams/`, outside project repos; the installer warns if your home folder is itself a git repo.
+- **archify**: writes to `.archify/` in the folder you work in. Add that to the project's `.gitignore`, or name another output folder.
+- **graphify**: not installed. Run it on demand, only on large codebases we did not write. Never run `graphify claude install` (it adds an always-on hook). It sends non-code files to the API, so never run it on unpublished drafts.
+- **caveman**: skipped; it shortens replies by dropping grammar, and answer-first already keeps them short and readable.
+- **UI UX Pro Max**: skipped; it is for designing user interfaces, which these projects do not do.
+
+Third-party plugins and hooks run with your permissions. Review their hooks before installing on the shared lab server, and again after an update.
+
+## Permission prompts
+
+The guards ask only about commands that would really run: a risky word in a search, an `echo` or a commit message does not prompt. Each question says what Claude wants to do, what could be lost, and which part of the command does it. `permissions.allow` in `global/settings.reference.json` lists read-only commands worth allowing on every machine.
 
 ## Several projects in one workspace
 

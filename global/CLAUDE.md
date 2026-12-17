@@ -7,6 +7,7 @@ Copy to `~/.claude/CLAUDE.md`. Project CLAUDE.md files add to these; where they 
 - A question is not a go-ahead. "Is the GPU free?" means answer and offer; don't start anything.
 - Read a file in full before editing or relying on it, and check it for errors. Flag unrelated bugs; never fix them silently.
 - Say what you know vs what you don't. Never invent results, numbers, versions or approvals.
+- Keep permission prompts rare and readable: use Read/Grep/Glob/Edit instead of shell where they fit, keep each shell command to one short step, and put a longer script in a file. The description says in plain words what the command does and what it changes or deletes.
 - If a hook or a project rule blocks you, stop and ask: name the rule and offer the compliant option first. Never work around it with other paths, tools or edits to the rule files.
 
 ## Safety

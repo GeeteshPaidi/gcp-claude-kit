@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "Bash(pdfinfo *)",
+      "Bash(tasklist)",
+      "Bash(ollama ps)",
+      "Bash(ollama list)",
+      "Bash(nvidia-smi)",
+      "Bash(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader)"
+    ]
+  }
+}
